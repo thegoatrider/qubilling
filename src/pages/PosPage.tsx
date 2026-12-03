@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Banknote,
   BellRing,
@@ -21,7 +21,6 @@ import {
 } from 'lucide-react';
 import {
   DISCOUNT_REASONS,
-  TABLES,
   type MenuItem,
   type OrderRecord,
   type PaymentMode,
@@ -88,9 +87,25 @@ export const PosPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [customizingItem, setCustomizingItem] = useState<MenuItem | null>(null);
 
-  // Active slot selector: Table 1-8 or Takeaway
+  // Active slot selector: Dynamic Tables or Takeaway
   const [orderType, setOrderType] = useState<'dine_in' | 'takeaway'>('dine_in');
-  const [selectedTable, setSelectedTable] = useState<number>(1);
+  const [selectedTable, setSelectedTable] = useState<number>(
+    () => state.tables[0]?.number ?? 1
+  );
+
+  // Keep selectedTable valid if tables are added/deleted from Admin
+  useEffect(() => {
+    if (state.tables.length === 0) return;
+    if (!state.tables.some((t) => t.number === selectedTable)) {
+      setSelectedTable(state.tables[0].number);
+    }
+  }, [state.tables, selectedTable]);
+
+  const activeTableLabel = useMemo(() => {
+    const found = state.tables.find((t) => t.number === selectedTable);
+    return found ? found.label : `Table ${selectedTable}`;
+  }, [state.tables, selectedTable]);
+
   const activeSlotKey = orderType === 'takeaway' ? 'takeaway' : `table-${selectedTable}`;
 
   // Per-slot local draft edits (preserved when switching between tables/takeaway)
@@ -506,7 +521,7 @@ export const PosPage: React.FC = () => {
             <div className="flex items-center gap-2">
               <h2 className="text-sm font-extrabold text-zinc-900">Bill Summary</h2>
               <span className="rounded-lg bg-orange-50 px-2 py-0.5 text-xs font-bold text-[#C2410C]">
-                {orderType === 'takeaway' ? 'Takeaway' : `Table ${selectedTable}`}
+                {orderType === 'takeaway' ? 'Takeaway' : activeTableLabel}
               </span>
             </div>
             <p className="mt-0.5 text-[11px] text-stone-500">
@@ -589,7 +604,7 @@ export const PosPage: React.FC = () => {
             <p className="text-sm font-semibold text-zinc-700">No items in current bill</p>
             <p className="mt-1 max-w-[230px] text-xs text-stone-500">
               Tap + on menu items for{' '}
-              {orderType === 'takeaway' ? 'Takeaway' : `Table ${selectedTable}`}, then Save
+              {orderType === 'takeaway' ? 'Takeaway' : activeTableLabel}, then Save
               Bill (KOT) or Complete Order.
             </p>
           </div>
@@ -1001,55 +1016,64 @@ export const PosPage: React.FC = () => {
                 <span className="hidden shrink-0 text-xs font-semibold text-stone-500 sm:inline">
                   Table:
                 </span>
-                {TABLES.map((t) => {
-                  const slot = `table-${t}`;
-                  const active = selectedTable === t;
-                  const isHeld = openHeldBySlot.has(slot);
-                  const hasKitchen = activeKitchenTables.has(`Table ${t}`);
-                  const hasPending = pendingGuestOrders.some((o) => o.tableNumber === t);
-                  return (
-                    <button
-                      key={t}
-                      type="button"
-                      onClick={() => {
-                        setSelectedTable(t);
-                        setConfirmVoid(false);
-                      }}
-                      title={
-                        isHeld
-                          ? `Table ${t} has an open saved bill (tap to view/add items)`
-                          : `Select Table ${t}`
-                      }
-                      className={`relative flex h-10 min-w-[42px] shrink-0 items-center justify-center rounded-xl px-2.5 text-sm font-bold transition tabular-nums ${
-                        active
-                          ? 'bg-[#C2410C] text-white shadow-xs'
-                          : isHeld
-                          ? 'border-2 border-[#C2410C]/60 bg-orange-50 text-[#C2410C]'
-                          : 'border border-stone-200 bg-white text-stone-700 hover:border-stone-300 hover:bg-stone-50'
-                      }`}
-                    >
-                      T{t}
-                      {hasPending && (
-                        <span
-                          title="Pending guest payment"
-                          className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-amber-500 ring-2 ring-[#F7F6F3]"
-                        />
-                      )}
-                      {!hasPending && isHeld && (
-                        <span
-                          title="Open saved bill"
-                          className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-[#C2410C] ring-2 ring-[#F7F6F3]"
-                        />
-                      )}
-                      {!hasPending && !isHeld && hasKitchen && (
-                        <span
-                          title="Active in kitchen"
-                          className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-emerald-500 ring-2 ring-[#F7F6F3]"
-                        />
-                      )}
-                    </button>
-                  );
-                })}
+                {state.tables.length === 0 ? (
+                  <span className="text-xs font-medium text-stone-400">
+                    No tables configured — add tables in Admin
+                  </span>
+                ) : (
+                  state.tables.map((table) => {
+                    const t = table.number;
+                    const slot = `table-${t}`;
+                    const active = selectedTable === t;
+                    const isHeld = openHeldBySlot.has(slot);
+                    const hasKitchen =
+                      activeKitchenTables.has(table.label) ||
+                      activeKitchenTables.has(`Table ${t}`);
+                    const hasPending = pendingGuestOrders.some((o) => o.tableNumber === t);
+                    return (
+                      <button
+                        key={table.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedTable(t);
+                          setConfirmVoid(false);
+                        }}
+                        title={
+                          isHeld
+                            ? `${table.label} has an open saved bill (tap to view/add items)`
+                            : `Select ${table.label}`
+                        }
+                        className={`relative flex h-10 min-w-[42px] shrink-0 items-center justify-center rounded-xl px-2.5 text-sm font-bold transition tabular-nums ${
+                          active
+                            ? 'bg-[#C2410C] text-white shadow-xs'
+                            : isHeld
+                            ? 'border-2 border-[#C2410C]/60 bg-orange-50 text-[#C2410C]'
+                            : 'border border-stone-200 bg-white text-stone-700 hover:border-stone-300 hover:bg-stone-50'
+                        }`}
+                      >
+                        T{t}
+                        {hasPending && (
+                          <span
+                            title="Pending guest payment"
+                            className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-amber-500 ring-2 ring-[#F7F6F3]"
+                          />
+                        )}
+                        {!hasPending && isHeld && (
+                          <span
+                            title="Open saved bill"
+                            className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-[#C2410C] ring-2 ring-[#F7F6F3]"
+                          />
+                        )}
+                        {!hasPending && !isHeld && hasKitchen && (
+                          <span
+                            title="Active in kitchen"
+                            className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-emerald-500 ring-2 ring-[#F7F6F3]"
+                          />
+                        )}
+                      </button>
+                    );
+                  })
+                )}
               </div>
             )}
 
@@ -1376,7 +1400,7 @@ export const PosPage: React.FC = () => {
               {totalItemCount}
             </span>
             <span className="text-sm font-bold">
-              {orderType === 'takeaway' ? 'Takeaway' : `Table ${selectedTable}`}
+              {orderType === 'takeaway' ? 'Takeaway' : activeTableLabel}
               {activeOpenOrder ? ' (Open Bill)' : ' Bill'}
             </span>
           </div>

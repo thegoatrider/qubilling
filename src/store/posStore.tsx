@@ -19,8 +19,6 @@ import {
   fetchFullStateFromSupabase,
   pushFullStateToSupabase,
   subscribeToSupabaseChanges,
-  syncInventoryDeleteToSupabase,
-  syncInventoryUpsertToSupabase,
   syncKotToSupabase,
   syncMenuItemDeleteToSupabase,
   syncMenuItemUpsertToSupabase,
@@ -28,19 +26,26 @@ import {
   syncOrderAndKotsToSupabase,
   syncOrdersBatchToSupabase,
   syncSettingsToSupabase,
+  syncStockSpendEntryDeleteToSupabase,
+  syncStockSpendEntryUpsertToSupabase,
+  syncStockVariableDeleteToSupabase,
+  syncStockVariableUpsertToSupabase,
 } from '../lib/supabaseSync';
 import {
+  createDefaultTables,
   createInitialSeedState,
+  createSampleStockVariables,
   DEFAULT_PRINTER_SETTINGS,
-  SAMPLE_INVENTORY,
   SAMPLE_MENU,
-  type InventoryItem,
   type MenuItem,
   type OrderRecord,
   type PaymentMode,
   type PersistedDemoState,
   type PrinterSettings,
   type RestaurantProfile,
+  type RestaurantTable,
+  type StockSpendEntry,
+  type StockVariable,
 } from '../data/seed';
 
 const STORAGE_KEY = 'restro_pos_demo_state_v1';
@@ -73,12 +78,11 @@ function loadState(): PersistedDemoState {
         modifiers: item.modifiers ? item.modifiers.map((m) => ({ ...m })) : undefined,
       }));
     }
-    if (!Array.isArray(parsed.inventory)) {
-      const nowIso = new Date().toISOString();
-      parsed.inventory = SAMPLE_INVENTORY.map((item) => ({
-        ...item,
-        updatedAt: nowIso,
-      }));
+    if (!Array.isArray(parsed.tables)) {
+      parsed.tables = createDefaultTables();
+    }
+    if (!Array.isArray(parsed.stockVariables)) {
+      parsed.stockVariables = createSampleStockVariables();
     }
     return parsed;
   } catch {
@@ -139,9 +143,12 @@ export interface PosStoreContextValue {
   clearMenu: () => void;
   loadMenuItems: (items: Array<Omit<MenuItem, 'id'> & { id?: string }>, mode: 'replace' | 'append') => number;
   restoreDefaultMenu: () => void;
-  addInventoryItem: (item: Omit<InventoryItem, 'id' | 'updatedAt'>) => InventoryItem;
-  adjustInventoryQty: (id: string, delta: number) => void;
-  deleteInventoryItem: (id: string) => void;
+  addTable: (params?: { number?: number; label?: string }) => RestaurantTable | null;
+  deleteTable: (tableId: string) => void;
+  addStockVariable: (name: string, initialSpendPaise?: number, note?: string) => StockVariable;
+  addStockSpend: (variableId: string, amountPaise: number, note?: string, spentAt?: string) => void;
+  deleteStockSpendEntry: (variableId: string, entryId: string) => void;
+  deleteStockVariable: (variableId: string) => void;
   saveOpenBill: (params: SaveOpenBillParams) => {
     order: OrderRecord;
     newKots: LocalKotTicket[];
@@ -605,42 +612,147 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     runCloudWrite(() => syncMenuReplaceToSupabase(restored));
   }, [commit, runCloudWrite]);
 
-  const addInventoryItem = useCallback(
-    (item: Omit<InventoryItem, 'id' | 'updatedAt'>) => {
-      const created = commit((prev) => {
-        const nextItem: InventoryItem = {
-          ...item,
-          id: `inv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          name: item.name.trim(),
-          quantity: Math.max(0, Number(item.quantity) || 0),
-          reorderLevel: Math.max(0, Number(item.reorderLevel) || 0),
-          unitCostPaise: Math.max(0, Math.round(item.unitCostPaise)),
-          updatedAt: new Date().toISOString(),
+  const addTable = useCallback(
+    (params?: { number?: number; label?: string }) => {
+      const { nextState, created } = commit((prev) => {
+        const existingNumbers = new Set(prev.tables.map((t) => t.number));
+        let nextNum: number;
+        if (params?.number !== undefined && Number.isFinite(params.number) && params.number >= 1) {
+          nextNum = Math.floor(params.number);
+          if (existingNumbers.has(nextNum)) {
+            return { next: prev, result: { nextState: prev, created: null as RestaurantTable | null } };
+          }
+        } else {
+          const maxNum = prev.tables.reduce((max, t) => Math.max(max, t.number), 0);
+          nextNum = maxNum + 1;
+        }
+        const cleanedLabel = params?.label?.trim() || `Table ${nextNum}`;
+        const createdTable: RestaurantTable = {
+          id: `table-${nextNum}-${Date.now().toString(36)}`,
+          number: nextNum,
+          label: cleanedLabel,
+          createdAt: new Date().toISOString(),
         };
-        return {
-          next: {
-            ...prev,
-            inventory: [nextItem, ...prev.inventory],
-          },
-          result: nextItem,
+        const nextTables = [...prev.tables, createdTable].sort((a, b) => a.number - b.number);
+        const next: PersistedDemoState = {
+          ...prev,
+          tables: nextTables,
         };
+        return { next, result: { nextState: next, created: createdTable as RestaurantTable | null } };
       });
-      runCloudWrite(() => syncInventoryUpsertToSupabase(created));
+      if (created) {
+        runCloudWrite(() => syncSettingsToSupabase(nextState));
+      }
       return created;
     },
     [commit, runCloudWrite]
   );
 
-  const adjustInventoryQty = useCallback(
-    (id: string, delta: number) => {
-      const updated = commit((prev) => {
-        let touched: InventoryItem | null = null;
-        const nextInv = prev.inventory.map((inv) => {
-          if (inv.id !== id) return inv;
-          const nextQty = Math.max(0, Math.round((inv.quantity + delta) * 100) / 100);
+  const deleteTable = useCallback(
+    (tableId: string) => {
+      const nextState = commit((prev) => {
+        const next: PersistedDemoState = {
+          ...prev,
+          tables: prev.tables.filter((t) => t.id !== tableId),
+        };
+        return { next, result: next };
+      });
+      runCloudWrite(() => syncSettingsToSupabase(nextState));
+    },
+    [commit, runCloudWrite]
+  );
+
+  const addStockVariable = useCallback(
+    (name: string, initialSpendPaise = 0, note?: string) => {
+      const created = commit((prev) => {
+        const nowIso = new Date().toISOString();
+        const cleanedName = name.trim();
+        const spendPaise = Math.max(0, Math.round(initialSpendPaise));
+        const entries: StockSpendEntry[] =
+          spendPaise > 0
+            ? [
+                {
+                  id: `spend_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                  amountPaise: spendPaise,
+                  spentAt: nowIso,
+                  note: note?.trim() || undefined,
+                },
+              ]
+            : [];
+        const nextVar: StockVariable = {
+          id: `var_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          name: cleanedName,
+          totalSpentPaise: spendPaise,
+          entries,
+          updatedAt: nowIso,
+        };
+        return {
+          next: {
+            ...prev,
+            stockVariables: [nextVar, ...prev.stockVariables],
+          },
+          result: nextVar,
+        };
+      });
+      runCloudWrite(() => syncStockVariableUpsertToSupabase(created));
+      return created;
+    },
+    [commit, runCloudWrite]
+  );
+
+  const addStockSpend = useCallback(
+    (variableId: string, amountPaise: number, note?: string, spentAt?: string) => {
+      const cleanedAmount = Math.max(0, Math.round(amountPaise));
+      if (cleanedAmount <= 0) return;
+
+      const outcome = commit((prev) => {
+        const nowIso = spentAt || new Date().toISOString();
+        const entry: StockSpendEntry = {
+          id: `spend_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          amountPaise: cleanedAmount,
+          spentAt: nowIso,
+          note: note?.trim() || undefined,
+        };
+        let touched: StockVariable | null = null;
+        const nextVars = prev.stockVariables.map((v) => {
+          if (v.id !== variableId) return v;
+          const nextEntries = [entry, ...v.entries];
           touched = {
-            ...inv,
-            quantity: nextQty,
+            ...v,
+            entries: nextEntries,
+            totalSpentPaise: v.totalSpentPaise + cleanedAmount,
+            updatedAt: nowIso,
+          };
+          return touched;
+        });
+        return {
+          next: {
+            ...prev,
+            stockVariables: nextVars,
+          },
+          result: touched ? { variable: touched as StockVariable, entry } : null,
+        };
+      });
+
+      if (outcome) {
+        runCloudWrite(() => syncStockSpendEntryUpsertToSupabase(outcome.variable, outcome.entry));
+      }
+    },
+    [commit, runCloudWrite]
+  );
+
+  const deleteStockSpendEntry = useCallback(
+    (variableId: string, entryId: string) => {
+      const updatedVar = commit((prev) => {
+        let touched: StockVariable | null = null;
+        const nextVars = prev.stockVariables.map((v) => {
+          if (v.id !== variableId) return v;
+          const nextEntries = v.entries.filter((e) => e.id !== entryId);
+          const nextTotal = nextEntries.reduce((sum, e) => sum + e.amountPaise, 0);
+          touched = {
+            ...v,
+            entries: nextEntries,
+            totalSpentPaise: nextTotal,
             updatedAt: new Date().toISOString(),
           };
           return touched;
@@ -648,28 +760,28 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         return {
           next: {
             ...prev,
-            inventory: nextInv,
+            stockVariables: nextVars,
           },
-          result: touched as InventoryItem | null,
+          result: touched as StockVariable | null,
         };
       });
-      if (updated) {
-        runCloudWrite(() => syncInventoryUpsertToSupabase(updated));
+      if (updatedVar) {
+        runCloudWrite(() => syncStockSpendEntryDeleteToSupabase(updatedVar, entryId));
       }
     },
     [commit, runCloudWrite]
   );
 
-  const deleteInventoryItem = useCallback(
-    (id: string) => {
+  const deleteStockVariable = useCallback(
+    (variableId: string) => {
       commit((prev) => ({
         next: {
           ...prev,
-          inventory: prev.inventory.filter((inv) => inv.id !== id),
+          stockVariables: prev.stockVariables.filter((v) => v.id !== variableId),
         },
         result: undefined,
       }));
-      runCloudWrite(() => syncInventoryDeleteToSupabase(id));
+      runCloudWrite(() => syncStockVariableDeleteToSupabase(variableId));
     },
     [commit, runCloudWrite]
   );
@@ -682,10 +794,14 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           (o) => o.baseStatus === 'held' && o.slotKey === params.slotKey
         );
 
+        const matchedTable =
+          params.orderType === 'dine_in'
+            ? prev.tables.find((t) => t.number === (params.tableNumber ?? 1))
+            : undefined;
         const tableLabel =
           params.orderType === 'takeaway'
             ? 'Takeaway'
-            : `Table ${params.tableNumber ?? 1}`;
+            : matchedTable?.label || `Table ${params.tableNumber ?? 1}`;
 
         const bill = calculateOrderBill(params.items, prev.pricing, params.discount);
 
@@ -815,10 +931,14 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           : `ORD-${String(nextOrderSeq).padStart(3, '0')}`;
         const invoiceNumber = formatInvoiceNumber(nextInvoiceSeq, now);
         const orderId = existing ? existing.id : `ord_${now.getTime()}_${nextOrderSeq}`;
+        const matchedTable =
+          params.orderType === 'dine_in'
+            ? prev.tables.find((t) => t.number === (params.tableNumber ?? 1))
+            : undefined;
         const tableLabel =
           params.orderType === 'takeaway'
             ? 'Takeaway'
-            : `Table ${params.tableNumber ?? 1}`;
+            : matchedTable?.label || `Table ${params.tableNumber ?? 1}`;
 
         const bill = calculateOrderBill(params.items, prev.pricing, params.discount);
         const cashTenderedPaise =
@@ -926,7 +1046,8 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         const nextOrderSeq = prev.orderSeq + 1;
         const orderNumber = `ORD-${String(nextOrderSeq).padStart(3, '0')}`;
         const orderId = `ord_guest_${now.getTime()}_${nextOrderSeq}`;
-        const tableLabel = `Table ${params.tableNumber}`;
+        const matchedTable = prev.tables.find((t) => t.number === params.tableNumber);
+        const tableLabel = matchedTable?.label || `Table ${params.tableNumber}`;
         const bill = calculateOrderBill(params.items, prev.pricing);
 
         const order: OrderRecord = {
@@ -1183,9 +1304,12 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         clearMenu,
         loadMenuItems,
         restoreDefaultMenu,
-        addInventoryItem,
-        adjustInventoryQty,
-        deleteInventoryItem,
+        addTable,
+        deleteTable,
+        addStockVariable,
+        addStockSpend,
+        deleteStockSpendEntry,
+        deleteStockVariable,
         saveOpenBill,
         completePosOrder,
         voidOpenBill,

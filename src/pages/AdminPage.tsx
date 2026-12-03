@@ -17,6 +17,7 @@ import { buildTestSlipPrintJob } from '../lib/printJobBuilders';
 import { ThermalPrintModal } from '../components/ThermalPrintModal';
 import { AdminMenuManager } from '../components/AdminMenuManager';
 import { AdminInventoryManager } from '../components/AdminInventoryManager';
+import { AdminTableManager } from '../components/AdminTableManager';
 
 const GST_PRESETS = [0, 5, 12, 18] as const;
 const SC_PRESETS = [0, 5, 10] as const;
@@ -384,11 +385,14 @@ export const AdminPage: React.FC = () => {
         </section>
       </div>
 
-      {/* 3. Menu Management (Add, Delete, Clear All, CSV / Bulk Load) */}
-      <AdminMenuManager onNotify={showToast} />
+      {/* 3. Tables & Customer QR Codes */}
+      <AdminTableManager onNotify={showToast} />
 
-      {/* 4. Inventory Management */}
+      {/* 4. Stock Spend Variables */}
       <AdminInventoryManager onNotify={showToast} />
+
+      {/* 5. Menu Management (Add, Delete, Clear All, CSV / Bulk Load) */}
+      <AdminMenuManager onNotify={showToast} />
 
       {/* 5. Printer Setup (Clean USB & Bluetooth Connect) */}
       <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-2xs">

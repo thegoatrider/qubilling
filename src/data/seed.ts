@@ -81,24 +81,26 @@ export interface OrderRecord {
   paidAt?: string;
 }
 
-export type InventoryCategory =
-  | 'Ingredients'
-  | 'Dairy'
-  | 'Bakery'
-  | 'Beverages'
-  | 'Packaging';
+export interface StockSpendEntry {
+  id: string;
+  amountPaise: number;
+  spentAt: string;
+  note?: string;
+}
 
-export type InventoryUnit = 'kg' | 'g' | 'L' | 'ml' | 'pcs' | 'packs';
-
-export interface InventoryItem {
+export interface StockVariable {
   id: string;
   name: string;
-  category: InventoryCategory;
-  quantity: number;
-  unit: InventoryUnit;
-  reorderLevel: number;
-  unitCostPaise: number;
+  totalSpentPaise: number;
+  entries: StockSpendEntry[];
   updatedAt: string;
+}
+
+export interface RestaurantTable {
+  id: string;
+  number: number;
+  label: string;
+  createdAt: string;
 }
 
 export interface PersistedDemoState {
@@ -107,8 +109,9 @@ export interface PersistedDemoState {
   restaurant: RestaurantProfile;
   pricing: PricingSettings;
   printer: PrinterSettings;
+  tables: RestaurantTable[];
   menu: MenuItem[];
-  inventory: InventoryItem[];
+  stockVariables: StockVariable[];
   invoiceSeq: number;
   orderSeq: number;
   kotSeq: Record<Station, number>;
@@ -135,7 +138,16 @@ export const DEFAULT_PRINTER_SETTINGS: PrinterSettings = {
   dessertPrinterName: 'Dessert Pass Printer',
 };
 
-export const TABLES = [1, 2, 3, 4, 5, 6, 7, 8] as const;
+export const DEFAULT_TABLE_NUMBERS = [1, 2, 3, 4, 5, 6, 7, 8] as const;
+
+export function createDefaultTables(nowIso = new Date().toISOString()): RestaurantTable[] {
+  return DEFAULT_TABLE_NUMBERS.map((num) => ({
+    id: `table-${num}`,
+    number: num,
+    label: `Table ${num}`,
+    createdAt: nowIso,
+  }));
+}
 
 export const DISCOUNT_REASONS = [
   'Regular guest',
@@ -384,80 +396,68 @@ export const SAMPLE_MENU: MenuItem[] = [
   },
 ];
 
-export const SAMPLE_INVENTORY: Omit<InventoryItem, 'updatedAt'>[] = [
-  {
-    id: 'inv-beans',
-    name: 'Chikmagalur Espresso Beans',
-    category: 'Beverages',
-    quantity: 8.5,
-    unit: 'kg',
-    reorderLevel: 3,
-    unitCostPaise: 95000,
-  },
-  {
-    id: 'inv-oat-milk',
-    name: 'Barista Oat Milk',
-    category: 'Dairy',
-    quantity: 6,
-    unit: 'L',
-    reorderLevel: 8,
-    unitCostPaise: 24000,
-  },
-  {
-    id: 'inv-milk',
-    name: 'Full Cream Milk',
-    category: 'Dairy',
-    quantity: 24,
-    unit: 'L',
-    reorderLevel: 10,
-    unitCostPaise: 6800,
-  },
-  {
-    id: 'inv-sourdough',
-    name: 'Country Sourdough Loaves',
-    category: 'Bakery',
-    quantity: 12,
-    unit: 'pcs',
-    reorderLevel: 5,
-    unitCostPaise: 14000,
-  },
-  {
-    id: 'inv-avocado',
-    name: 'Hass Avocados',
-    category: 'Ingredients',
-    quantity: 14,
-    unit: 'pcs',
-    reorderLevel: 10,
-    unitCostPaise: 11000,
-  },
-  {
-    id: 'inv-paneer',
-    name: 'Fresh Malai Paneer',
-    category: 'Dairy',
-    quantity: 4,
-    unit: 'kg',
-    reorderLevel: 2,
-    unitCostPaise: 42000,
-  },
-  {
-    id: 'inv-burrata',
-    name: 'Artisanal Burrata Cheese',
-    category: 'Dairy',
-    quantity: 5,
-    unit: 'pcs',
-    reorderLevel: 6,
-    unitCostPaise: 21000,
-  },
-  {
-    id: 'inv-cups',
-    name: 'Takeaway Paper Cups (250ml)',
-    category: 'Packaging',
-    quantity: 180,
-    unit: 'pcs',
-    reorderLevel: 60,
-    unitCostPaise: 650,
-  },
-];
+export function createSampleStockVariables(now = new Date()): StockVariable[] {
+  const iso = now.toISOString();
+  const earlierToday = new Date(now.getTime() - 180 * 60_000).toISOString();
+  return [
+    {
+      id: 'var-vegetables',
+      name: 'Vegetables & Produce',
+      totalSpentPaise: 85000,
+      entries: [
+        {
+          id: 'spend-seed-veg-1',
+          amountPaise: 85000,
+          spentAt: earlierToday,
+          note: 'Morning mandi supply',
+        },
+      ],
+      updatedAt: earlierToday,
+    },
+    {
+      id: 'var-dairy',
+      name: 'Dairy & Milk',
+      totalSpentPaise: 62000,
+      entries: [
+        {
+          id: 'spend-seed-dairy-1',
+          amountPaise: 62000,
+          spentAt: earlierToday,
+          note: 'Milk, oat milk & paneer',
+        },
+      ],
+      updatedAt: earlierToday,
+    },
+    {
+      id: 'var-coffee-bev',
+      name: 'Coffee Beans & Beverages',
+      totalSpentPaise: 110000,
+      entries: [
+        {
+          id: 'spend-seed-coffee-1',
+          amountPaise: 110000,
+          spentAt: iso,
+          note: 'Roastery restock',
+        },
+      ],
+      updatedAt: iso,
+    },
+    {
+      id: 'var-dry-spices',
+      name: 'Groceries & Spices',
+      totalSpentPaise: 0,
+      entries: [],
+      updatedAt: iso,
+    },
+    {
+      id: 'var-packaging',
+      name: 'Packaging & Disposables',
+      totalSpentPaise: 0,
+      entries: [],
+      updatedAt: iso,
+    },
+  ];
+}
 
 /**
  * Generates clean initial pre-seeded state:
@@ -606,14 +606,12 @@ export function createInitialSeedState(): PersistedDemoState {
     restaurant: { ...DEFAULT_RESTAURANT },
     pricing: { ...DEFAULT_PRICING_SETTINGS },
     printer: { ...DEFAULT_PRINTER_SETTINGS },
+    tables: createDefaultTables(now.toISOString()),
     menu: SAMPLE_MENU.map((item) => ({
       ...item,
       modifiers: item.modifiers ? item.modifiers.map((m) => ({ ...m })) : undefined,
     })),
-    inventory: SAMPLE_INVENTORY.map((item) => ({
-      ...item,
-      updatedAt: now.toISOString(),
-    })),
+    stockVariables: createSampleStockVariables(now),
     invoiceSeq,
     orderSeq,
     kotSeq,

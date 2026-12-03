@@ -55,8 +55,15 @@ export const GuestPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const { state, isOnline, createGuestOrder, getDerivedOrder } = usePosStore();
 
-  const rawTable = parseInt(searchParams.get('table') || '3', 10);
-  const tableNumber = Number.isFinite(rawTable) && rawTable >= 1 && rawTable <= 8 ? rawTable : 3;
+  const fallbackTableNumber = state.tables[0]?.number ?? 1;
+  const rawTableParam = searchParams.get('table');
+  const rawTable = rawTableParam ? parseInt(rawTableParam, 10) : NaN;
+  const tableNumber =
+    Number.isFinite(rawTable) && rawTable >= 1 && rawTable <= 999
+      ? rawTable
+      : fallbackTableNumber;
+  const matchedTable = state.tables.find((t) => t.number === tableNumber);
+  const tableLabel = matchedTable?.label || `Table ${tableNumber}`;
 
   const [stationFilter, setStationFilter] = useState<'all' | Station>('all');
   const [cart, setCart] = useState<GuestCartLine[]>([]);
@@ -220,7 +227,7 @@ export const GuestPage: React.FC = () => {
 
           <div className="flex shrink-0 items-center gap-2">
             <span className="rounded-xl bg-[#C2410C] px-3 py-1.5 text-xs font-extrabold text-white shadow-xs">
-              Table {tableNumber}
+              {tableLabel}
             </span>
             <Link
               to="/"
@@ -264,7 +271,7 @@ export const GuestPage: React.FC = () => {
         {tableOrders.length > 0 && (
           <div className="mb-5 space-y-3">
             <p className="text-xs font-bold tracking-wider text-stone-500 uppercase">
-              Your Table {tableNumber} Orders (Live Status)
+              Your {tableLabel} Orders (Live Status)
             </p>
             {tableOrders.map((order) => {
               const derived = getDerivedOrder(order);
@@ -489,7 +496,7 @@ export const GuestPage: React.FC = () => {
               <div className="flex items-center gap-2.5">
                 <ShoppingBag className="h-5 w-5" />
                 <span className="text-sm font-bold">
-                  {totalQty} {totalQty === 1 ? 'item' : 'items'} · Table {tableNumber}
+                  {totalQty} {totalQty === 1 ? 'item' : 'items'} · {tableLabel}
                 </span>
               </div>
               <span className="text-base font-extrabold tabular-nums">
@@ -525,7 +532,7 @@ export const GuestPage: React.FC = () => {
             <div className="flex items-center justify-between border-b border-stone-200 px-5 py-4">
               <div>
                 <h2 className="text-base font-bold text-zinc-900">
-                  Table {tableNumber} Order Summary
+                  {tableLabel} Order Summary
                 </h2>
                 <p className="text-xs text-stone-500">
                   Order goes to POS as &ldquo;Pending Payment&rdquo;

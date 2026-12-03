@@ -1,15 +1,17 @@
 import { supabase } from './supabaseClient';
 import {
+  createDefaultTables,
+  createSampleStockVariables,
   DEFAULT_PRINTER_SETTINGS,
   DEFAULT_RESTAURANT,
-  type InventoryCategory,
-  type InventoryItem,
-  type InventoryUnit,
   type MenuItem,
   type OrderRecord,
   type PaymentMode,
   type PersistedDemoState,
   type PrinterSettings,
+  type RestaurantTable,
+  type StockSpendEntry,
+  type StockVariable,
 } from '../data/seed';
 import { DEFAULT_PRICING_SETTINGS, type Station } from './pricing-tax-engine';
 import { getLocalDateStamp, type LocalKotTicket } from './kot-router';
@@ -148,30 +150,95 @@ function fromMenuRow(r: Record<string, unknown>): MenuItem {
   };
 }
 
-function toInventoryRow(item: InventoryItem) {
+const STOCK_VAR_CATEGORY = 'stock_variable';
+const STOCK_SPEND_CATEGORY = 'stock_spend';
+
+function toStockVariableRow(variable: StockVariable) {
   return {
-    id: item.id,
-    name: item.name,
-    category: item.category,
-    quantity: item.quantity,
-    unit: item.unit,
-    reorder_level: item.reorderLevel,
-    unit_cost_paise: item.unitCostPaise,
-    updated_at: item.updatedAt,
+    id: variable.id,
+    name: variable.name,
+    category: STOCK_VAR_CATEGORY,
+    quantity: variable.entries.length,
+    unit: 'INR',
+    reorder_level: 0,
+    unit_cost_paise: Math.max(0, Math.round(variable.totalSpentPaise)),
+    updated_at: variable.updatedAt,
   };
 }
 
-function fromInventoryRow(r: Record<string, unknown>): InventoryItem {
+function toStockSpendEntryRow(variableId: string, entry: StockSpendEntry) {
   return {
-    id: String(r.id),
-    name: String(r.name),
-    category: r.category as InventoryCategory,
-    quantity: Number(r.quantity || 0),
-    unit: r.unit as InventoryUnit,
-    reorderLevel: Number(r.reorder_level || 0),
-    unitCostPaise: Number(r.unit_cost_paise || 0),
-    updatedAt: String(r.updated_at),
+    id: entry.id,
+    name: entry.note || '',
+    category: STOCK_SPEND_CATEGORY,
+    quantity: 1,
+    unit: variableId,
+    reorder_level: 0,
+    unit_cost_paise: Math.max(0, Math.round(entry.amountPaise)),
+    updated_at: entry.spentAt,
   };
+}
+
+function parseStockVariablesFromRows(rows: Record<string, unknown>[]): StockVariable[] {
+  const varRows = rows.filter((r) => r.category === STOCK_VAR_CATEGORY);
+  const spendRows = rows.filter((r) => r.category === STOCK_SPEND_CATEGORY);
+
+  const entriesByVar = new Map<string, StockSpendEntry[]>();
+  for (const r of spendRows) {
+    const varId = String(r.unit || '');
+    if (!varId) continue;
+    const entry: StockSpendEntry = {
+      id: String(r.id),
+      amountPaise: Math.max(0, Number(r.unit_cost_paise || 0)),
+      spentAt: String(r.updated_at || new Date().toISOString()),
+      note: r.name ? String(r.name) : undefined,
+    };
+    const list = entriesByVar.get(varId) || [];
+    list.push(entry);
+    entriesByVar.set(varId, list);
+  }
+
+  return varRows
+    .map((r) => {
+      const id = String(r.id);
+      const entries = (entriesByVar.get(id) || []).sort(
+        (a, b) => new Date(b.spentAt).getTime() - new Date(a.spentAt).getTime()
+      );
+      const totalFromEntries = entries.reduce((sum, e) => sum + e.amountPaise, 0);
+      const totalSpentPaise =
+        entries.length > 0 ? totalFromEntries : Math.max(0, Number(r.unit_cost_paise || 0));
+      return {
+        id,
+        name: String(r.name),
+        totalSpentPaise,
+        entries,
+        updatedAt: String(r.updated_at || new Date().toISOString()),
+      };
+    })
+    .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+}
+
+function normalizeTables(raw: unknown): RestaurantTable[] {
+  if (!Array.isArray(raw)) return createDefaultTables();
+  const seen = new Set<number>();
+  const cleaned: RestaurantTable[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const num = Math.floor(Number(rec.number));
+    if (!Number.isFinite(num) || num < 1 || seen.has(num)) continue;
+    seen.add(num);
+    cleaned.push({
+      id: typeof rec.id === 'string' && rec.id ? rec.id : `table-${num}`,
+      number: num,
+      label: typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim() : `Table ${num}`,
+      createdAt:
+        typeof rec.createdAt === 'string' && rec.createdAt
+          ? rec.createdAt
+          : new Date().toISOString(),
+    });
+  }
+  return cleaned.sort((a, b) => a.number - b.number);
 }
 
 function toSettingsRow(state: PersistedDemoState) {
@@ -183,7 +250,10 @@ function toSettingsRow(state: PersistedDemoState) {
     food_gst_percent: state.pricing.foodGstPercent,
     service_charge_percent: state.pricing.serviceChargePercent,
     service_charge_enabled: state.pricing.serviceChargeEnabled,
-    printer_settings: state.printer,
+    printer_settings: {
+      ...state.printer,
+      _tables: state.tables,
+    },
     date_stamp: state.dateStamp,
     invoice_seq: state.invoiceSeq,
     order_seq: state.orderSeq,
@@ -201,9 +271,9 @@ export async function fetchFullStateFromSupabase(): Promise<PersistedDemoState |
   const [settingsRes, menuRes, invRes, ordersRes, kotsRes] = await Promise.all([
     supabase.from('restaurant_settings').select('*').eq('id', 'default').maybeSingle(),
     supabase.from('menu_items').select('*').order('sort_order', { ascending: true }),
-    supabase.from('inventory_items').select('*').order('updated_at', { ascending: false }),
-    supabase.from('orders').select('*').order('created_at', { ascending: false }).limit(250),
-    supabase.from('kots').select('*').order('created_at', { ascending: true }).limit(400),
+    supabase.from('inventory_items').select('*').order('updated_at', { ascending: false }).limit(1000),
+    supabase.from('orders').select('*').order('created_at', { ascending: false }).limit(1000),
+    supabase.from('kots').select('*').order('created_at', { ascending: true }).limit(1000),
   ]);
 
   if (settingsRes.error) {
@@ -214,14 +284,44 @@ export async function fetchFullStateFromSupabase(): Promise<PersistedDemoState |
   }
 
   const s = settingsRes.data as Record<string, unknown>;
-  const printerPatch =
+  const rawPrinterObj =
     s.printer_settings && typeof s.printer_settings === 'object'
-      ? (s.printer_settings as Partial<PrinterSettings>)
+      ? ({ ...(s.printer_settings as Record<string, unknown>) } as Record<string, unknown>)
       : {};
+  const tables =
+    rawPrinterObj._tables !== undefined
+      ? normalizeTables(rawPrinterObj._tables)
+      : createDefaultTables();
+  delete rawPrinterObj._tables;
+  const printerPatch = rawPrinterObj as Partial<PrinterSettings>;
   const kotSeqRaw =
     s.kot_seq && typeof s.kot_seq === 'object'
       ? (s.kot_seq as Partial<Record<Station, number>>)
       : {};
+
+  const rawInvRows = (invRes.data || []) as Record<string, unknown>[];
+  const hasStockVarRows = rawInvRows.some(
+    (r) => r.category === STOCK_VAR_CATEGORY || r.category === STOCK_SPEND_CATEGORY
+  );
+  const legacyInvRows = rawInvRows.filter(
+    (r) => r.category !== STOCK_VAR_CATEGORY && r.category !== STOCK_SPEND_CATEGORY
+  );
+
+  let stockVariables: StockVariable[];
+  if (!hasStockVarRows && legacyInvRows.length > 0) {
+    // One-time migration from legacy itemized inventory to variable-based stock spend
+    const migrated = createSampleStockVariables();
+    const legacyIds = legacyInvRows.map((r) => String(r.id));
+    await supabase.from('inventory_items').delete().in('id', legacyIds);
+    const seedRows = [
+      ...migrated.map(toStockVariableRow),
+      ...migrated.flatMap((v) => v.entries.map((e) => toStockSpendEntryRow(v.id, e))),
+    ];
+    await supabase.from('inventory_items').upsert(seedRows);
+    stockVariables = migrated;
+  } else {
+    stockVariables = parseStockVariablesFromRows(rawInvRows);
+  }
 
   return {
     version: 1,
@@ -242,8 +342,9 @@ export async function fetchFullStateFromSupabase(): Promise<PersistedDemoState |
       ...DEFAULT_PRINTER_SETTINGS,
       ...printerPatch,
     },
+    tables,
     menu: (menuRes.data || []).map((r) => fromMenuRow(r as Record<string, unknown>)),
-    inventory: (invRes.data || []).map((r) => fromInventoryRow(r as Record<string, unknown>)),
+    stockVariables,
     invoiceSeq: Number(s.invoice_seq || 0),
     orderSeq: Number(s.order_seq || 0),
     kotSeq: {
@@ -273,8 +374,14 @@ export async function pushFullStateToSupabase(state: PersistedDemoState): Promis
   if (state.menu.length > 0) {
     await supabase.from('menu_items').upsert(state.menu.map((m, i) => toMenuRow(m, i)));
   }
-  if (state.inventory.length > 0) {
-    await supabase.from('inventory_items').upsert(state.inventory.map(toInventoryRow));
+  if (state.stockVariables.length > 0) {
+    const rows = [
+      ...state.stockVariables.map(toStockVariableRow),
+      ...state.stockVariables.flatMap((v) =>
+        v.entries.map((entry) => toStockSpendEntryRow(v.id, entry))
+      ),
+    ];
+    await supabase.from('inventory_items').upsert(rows);
   }
   if (state.orders.length > 0) {
     await supabase.from('orders').upsert(state.orders.map(toOrderRow));
@@ -330,14 +437,44 @@ export async function syncMenuItemDeleteToSupabase(menuItemId: string): Promise<
   await supabase.from('menu_items').delete().eq('id', menuItemId);
 }
 
-export async function syncInventoryUpsertToSupabase(item: InventoryItem): Promise<void> {
+export async function syncStockVariableUpsertToSupabase(
+  variable: StockVariable
+): Promise<void> {
   if (!supabase) return;
-  await supabase.from('inventory_items').upsert(toInventoryRow(item));
+  const rows = [
+    toStockVariableRow(variable),
+    ...variable.entries.map((entry) => toStockSpendEntryRow(variable.id, entry)),
+  ];
+  await supabase.from('inventory_items').upsert(rows);
 }
 
-export async function syncInventoryDeleteToSupabase(id: string): Promise<void> {
+export async function syncStockSpendEntryUpsertToSupabase(
+  variable: StockVariable,
+  entry: StockSpendEntry
+): Promise<void> {
   if (!supabase) return;
-  await supabase.from('inventory_items').delete().eq('id', id);
+  await supabase
+    .from('inventory_items')
+    .upsert([toStockVariableRow(variable), toStockSpendEntryRow(variable.id, entry)]);
+}
+
+export async function syncStockSpendEntryDeleteToSupabase(
+  variable: StockVariable,
+  entryId: string
+): Promise<void> {
+  if (!supabase) return;
+  await supabase.from('inventory_items').delete().eq('id', entryId);
+  await supabase.from('inventory_items').upsert(toStockVariableRow(variable));
+}
+
+export async function syncStockVariableDeleteToSupabase(variableId: string): Promise<void> {
+  if (!supabase) return;
+  await supabase
+    .from('inventory_items')
+    .delete()
+    .eq('category', STOCK_SPEND_CATEGORY)
+    .eq('unit', variableId);
+  await supabase.from('inventory_items').delete().eq('id', variableId);
 }
 
 /**

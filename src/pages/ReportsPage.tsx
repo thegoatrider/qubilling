@@ -2,26 +2,117 @@ import React, { useMemo, useState } from 'react';
 import {
   Banknote,
   BarChart3,
+  Calculator,
+  Calendar,
+  ChevronLeft,
+  ChevronRight,
   CreditCard,
-  Percent,
+  Download,
+  IndianRupee,
   Receipt,
+  RefreshCw,
   Smartphone,
   TrendingUp,
   UtensilsCrossed,
+  Wallet,
 } from 'lucide-react';
 import { usePosStore } from '../store/posStore';
-import { formatPaiseInr, type Station } from '../lib/pricing-tax-engine';
+import { formatPaiseInr } from '../lib/pricing-tax-engine';
 import type { OrderRecord, PaymentMode } from '../data/seed';
 import { ThermalPrintModal } from '../components/ThermalPrintModal';
+import {
+  buildReportCsv,
+  calculateRevenueProjections,
+  computePeriodReport,
+  type ReportPeriod,
+} from '../lib/reportsCalculator';
+
+const PERIOD_TABS: Array<{ id: ReportPeriod; label: string }> = [
+  { id: 'today', label: 'Today' },
+  { id: 'weekly', label: 'Weekly' },
+  { id: 'monthly', label: 'Monthly' },
+  { id: 'quarterly', label: 'Quarterly' },
+  { id: 'annually', label: 'Annually' },
+];
 
 export const ReportsPage: React.FC = () => {
   const { state, incrementKotReprint } = usePosStore();
   const [selectedOrder, setSelectedOrder] = useState<OrderRecord | null>(null);
 
-  const paidOrders = useMemo(
-    () => state.orders.filter((o) => o.baseStatus === 'paid'),
-    [state.orders]
+  // Active report period + offset (0 = current, -1 = previous, etc.)
+  const [period, setPeriod] = useState<ReportPeriod>('weekly');
+  const [offset, setOffset] = useState<number>(0);
+
+  // Live overview summaries for all 4 core periods (current week/month/quarter/year)
+  const overview = useMemo(() => {
+    const now = new Date();
+    return {
+      today: computePeriodReport(state.orders, state.stockVariables, 'today', 0, now),
+      weekly: computePeriodReport(state.orders, state.stockVariables, 'weekly', 0, now),
+      monthly: computePeriodReport(state.orders, state.stockVariables, 'monthly', 0, now),
+      quarterly: computePeriodReport(state.orders, state.stockVariables, 'quarterly', 0, now),
+      annually: computePeriodReport(state.orders, state.stockVariables, 'annually', 0, now),
+    };
+  }, [state.orders, state.stockVariables]);
+
+  // Active selected period report
+  const report = useMemo(
+    () => computePeriodReport(state.orders, state.stockVariables, period, offset),
+    [state.orders, state.stockVariables, period, offset]
   );
+
+  // Interactive Revenue & Profit Calculator state (seeded from live POS metrics)
+  const defaultAvgBillRupees =
+    overview.annually.avgBillPaise > 0
+      ? Math.round(overview.annually.avgBillPaise / 100)
+      : 650;
+  const defaultDailyOrders = Math.max(1, overview.today.billCount || 15);
+  const defaultDailySpendRupees =
+    overview.today.stockSpendPaise > 0
+      ? Math.round(overview.today.stockSpendPaise / 100)
+      : 2500;
+
+  const [calcDailyOrders, setCalcDailyOrders] = useState<string>(() =>
+    String(defaultDailyOrders)
+  );
+  const [calcAvgBill, setCalcAvgBill] = useState<string>(() =>
+    String(defaultAvgBillRupees)
+  );
+  const [calcOpDays, setCalcOpDays] = useState<string>('7');
+  const [calcDailySpend, setCalcDailySpend] = useState<string>(() =>
+    String(defaultDailySpendRupees)
+  );
+  const [calcGstPct, setCalcGstPct] = useState<string>(() =>
+    String(state.pricing.foodGstPercent)
+  );
+
+  const projections = useMemo(
+    () =>
+      calculateRevenueProjections({
+        dailyOrders: parseFloat(calcDailyOrders) || 0,
+        avgBillRupees: parseFloat(calcAvgBill) || 0,
+        operatingDaysPerWeek: parseFloat(calcOpDays) || 7,
+        dailyStockSpendRupees: parseFloat(calcDailySpend) || 0,
+        gstPercent: parseFloat(calcGstPct) || 0,
+      }),
+    [calcDailyOrders, calcAvgBill, calcOpDays, calcDailySpend, calcGstPct]
+  );
+
+  const syncCalculatorFromLiveSales = () => {
+    const todayOrders = overview.today.billCount;
+    const avgBill =
+      overview.today.avgBillPaise > 0
+        ? Math.round(overview.today.avgBillPaise / 100)
+        : overview.annually.avgBillPaise > 0
+        ? Math.round(overview.annually.avgBillPaise / 100)
+        : 650;
+    const dailySpend = Math.round(overview.today.stockSpendPaise / 100);
+
+    setCalcDailyOrders(String(Math.max(1, todayOrders)));
+    setCalcAvgBill(String(avgBill));
+    setCalcDailySpend(String(dailySpend));
+    setCalcGstPct(String(state.pricing.foodGstPercent));
+  };
 
   const pendingOrdersCount = useMemo(
     () => state.orders.filter((o) => o.baseStatus === 'payment_pending').length,
@@ -33,90 +124,6 @@ export const ReportsPage: React.FC = () => {
     [state.orders]
   );
 
-  const metrics = useMemo(() => {
-    let grossPaise = 0;
-    let taxableBasePaise = 0;
-    let cgstPaise = 0;
-    let sgstPaise = 0;
-    let totalGstPaise = 0;
-    let discountPaise = 0;
-    let discountedCount = 0;
-    let serviceChargePaise = 0;
-
-    const paymentModes: Record<PaymentMode, { count: number; totalPaise: number }> = {
-      upi: { count: 0, totalPaise: 0 },
-      card: { count: 0, totalPaise: 0 },
-      cash: { count: 0, totalPaise: 0 },
-    };
-
-    const stationRevenue: Record<Station, { qty: number; totalPaise: number }> = {
-      food: { qty: 0, totalPaise: 0 },
-      beverage: { qty: 0, totalPaise: 0 },
-      dessert: { qty: 0, totalPaise: 0 },
-    };
-
-    const itemAgg = new Map<
-      string,
-      { name: string; station: Station; qty: number; revenuePaise: number }
-    >();
-
-    for (const order of paidOrders) {
-      grossPaise += order.totalGrossPaise;
-      taxableBasePaise += order.taxableBasePaise;
-      cgstPaise += order.cgstPaise;
-      sgstPaise += order.sgstPaise;
-      totalGstPaise += order.totalGstPaise;
-      discountPaise += order.discountPaise;
-      if (order.discountPaise > 0) discountedCount++;
-      serviceChargePaise += order.serviceChargePaise;
-
-      if (order.paymentMode) {
-        paymentModes[order.paymentMode].count += 1;
-        paymentModes[order.paymentMode].totalPaise += order.totalGrossPaise;
-      }
-
-      for (const item of order.items) {
-        stationRevenue[item.station].qty += item.quantity;
-        stationRevenue[item.station].totalPaise += item.lineSubtotalPaise;
-
-        const existing = itemAgg.get(item.menuItemId);
-        if (existing) {
-          existing.qty += item.quantity;
-          existing.revenuePaise += item.lineSubtotalPaise;
-        } else {
-          itemAgg.set(item.menuItemId, {
-            name: item.name,
-            station: item.station,
-            qty: item.quantity,
-            revenuePaise: item.lineSubtotalPaise,
-          });
-        }
-      }
-    }
-
-    const topItems = Array.from(itemAgg.values())
-      .sort((a, b) => b.revenuePaise - a.revenuePaise || b.qty - a.qty)
-      .slice(0, 8);
-
-    const avgBillPaise =
-      paidOrders.length > 0 ? Math.round(grossPaise / paidOrders.length) : 0;
-
-    return {
-      grossPaise,
-      taxableBasePaise,
-      cgstPaise,
-      sgstPaise,
-      totalGstPaise,
-      discountPaise,
-      discountedCount,
-      serviceChargePaise,
-      avgBillPaise,
-      paymentModes,
-      stationRevenue,
-      topItems,
-    };
-  }, [paidOrders]);
-
   const paymentRows: Array<{
     id: PaymentMode;
     label: string;
@@ -127,9 +134,44 @@ export const ReportsPage: React.FC = () => {
     { id: 'cash', label: 'Cash', icon: Banknote },
   ];
 
+  const maxBucketValue = useMemo(() => {
+    let maxVal = 0;
+    for (const b of report.buckets) {
+      maxVal = Math.max(maxVal, b.grossRevenuePaise, b.stockSpendPaise);
+    }
+    return maxVal;
+  }, [report.buckets]);
+
+  const handleExportCsv = () => {
+    const csv = buildReportCsv(state.restaurant.name, report);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const slug = `${report.bounds.period}-${report.bounds.label}`
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-');
+    a.download = `report-${slug}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
   const selectedOrderKots = selectedOrder
     ? state.kots.filter((k) => k.orderId === selectedOrder.id)
     : [];
+
+  const overviewCards: Array<{
+    id: Exclude<ReportPeriod, 'today'>;
+    title: string;
+    data: typeof overview.weekly;
+  }> = [
+    { id: 'weekly', title: 'Weekly Revenue', data: overview.weekly },
+    { id: 'monthly', title: 'Monthly Revenue', data: overview.monthly },
+    { id: 'quarterly', title: 'Quarterly Revenue', data: overview.quarterly },
+    { id: 'annually', title: 'Annual Revenue', data: overview.annually },
+  ];
 
   return (
     <div className="mx-auto max-w-[1400px] space-y-5 px-3 py-5 sm:px-5">
@@ -139,18 +181,15 @@ export const ReportsPage: React.FC = () => {
           <div className="flex items-center gap-2">
             <BarChart3 className="h-5 w-5 text-[#C2410C]" />
             <h1 className="text-lg font-extrabold tracking-tight text-zinc-900">
-              Daily Sales &amp; Tax Report
+              Revenue, Spend &amp; Tax Reports
             </h1>
           </div>
           <p className="mt-0.5 text-xs text-stone-500">
-            {state.restaurant.name} · GSTIN {state.restaurant.gstin} · Live local ledger (integer paise)
+            {state.restaurant.name} · GSTIN {state.restaurant.gstin} · Weekly, Monthly, Quarterly &amp; Annual Ledger
           </p>
         </div>
 
-        <div className="flex items-center gap-2 text-xs font-semibold">
-          <span className="rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-zinc-700 tabular-nums">
-            {paidOrders.length} Paid Bills
-          </span>
+        <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
           {openHeldCount > 0 && (
             <span className="rounded-xl bg-orange-100 px-3 py-1.5 text-[#C2410C] tabular-nums">
               {openHeldCount} Open {openHeldCount === 1 ? 'Bill' : 'Bills'}
@@ -161,21 +200,134 @@ export const ReportsPage: React.FC = () => {
               {pendingOrdersCount} Pending Guest
             </span>
           )}
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs font-bold text-zinc-800 shadow-2xs transition hover:border-[#C2410C] hover:text-[#C2410C]"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export CSV
+          </button>
         </div>
       </div>
 
-      {/* KPI Cards */}
-      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+      {/* 4-Period Revenue Overview Strip (Weekly / Monthly / Quarterly / Annually) */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {overviewCards.map((card) => {
+          const active = period === card.id && offset === 0;
+          return (
+            <button
+              key={card.id}
+              type="button"
+              onClick={() => {
+                setPeriod(card.id);
+                setOffset(0);
+              }}
+              className={`rounded-2xl border p-4 text-left transition ${
+                active
+                  ? 'border-[#C2410C] bg-orange-50/40 ring-1 ring-[#C2410C]/20'
+                  : 'border-stone-200 bg-white hover:border-stone-300'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-stone-600">{card.title}</span>
+                <span
+                  className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                    active
+                      ? 'bg-[#C2410C] text-white'
+                      : 'bg-stone-100 text-stone-500'
+                  }`}
+                >
+                  {card.data.bounds.label}
+                </span>
+              </div>
+              <p className="mt-2 text-2xl font-extrabold text-zinc-900 tabular-nums">
+                {formatPaiseInr(card.data.grossRevenuePaise)}
+              </p>
+              <div className="mt-1.5 flex items-center justify-between text-[11px] text-stone-500 tabular-nums">
+                <span>
+                  {card.data.billCount} {card.data.billCount === 1 ? 'bill' : 'bills'}
+                </span>
+                <span>
+                  Spend: <strong className="text-zinc-700">{formatPaiseInr(card.data.stockSpendPaise, true)}</strong>
+                </span>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Period Selector & Date Range Navigator */}
+      <div className="flex flex-col gap-3 rounded-2xl border border-stone-200 bg-white p-3.5 shadow-2xs sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-center gap-1 overflow-x-auto">
+          {PERIOD_TABS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                setPeriod(tab.id);
+                setOffset(0);
+              }}
+              className={`min-h-[36px] shrink-0 rounded-xl px-3.5 text-xs font-bold transition ${
+                period === tab.id
+                  ? 'bg-[#C2410C] text-white shadow-xs'
+                  : 'bg-stone-100 text-stone-600 hover:bg-stone-200 hover:text-zinc-900'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center justify-between gap-2 sm:justify-end">
+          <button
+            type="button"
+            onClick={() => setOffset((o) => o - 1)}
+            aria-label="Previous period"
+            className="flex h-9 w-9 items-center justify-center rounded-xl border border-stone-200 bg-white text-stone-700 transition hover:bg-stone-50"
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+          <div className="min-w-[175px] text-center">
+            <p className="flex items-center justify-center gap-1.5 text-xs font-extrabold text-zinc-900">
+              <Calendar className="h-3.5 w-3.5 text-[#C2410C]" />
+              {report.bounds.label}
+            </p>
+            <p className="text-[11px] text-stone-500">{report.bounds.sublabel}</p>
+          </div>
+          <button
+            type="button"
+            disabled={offset >= 0}
+            onClick={() => setOffset((o) => Math.min(0, o + 1))}
+            aria-label="Next period"
+            className="flex h-9 w-9 items-center justify-center rounded-xl border border-stone-200 bg-white text-stone-700 transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <ChevronRight className="h-4 w-4" />
+          </button>
+          {offset !== 0 && (
+            <button
+              type="button"
+              onClick={() => setOffset(0)}
+              className="rounded-lg bg-stone-100 px-2.5 py-1.5 text-[11px] font-bold text-stone-700 hover:bg-stone-200"
+            >
+              Current
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Selected Period KPI Cards (5 Metrics: Gross, Taxable Net, GST, Stock Spend, Net Profit) */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
         <div className="rounded-2xl border border-stone-200 bg-white p-4 shadow-2xs">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-stone-500">Gross Sales</span>
+            <span className="text-xs font-semibold text-stone-500">Gross Revenue</span>
             <TrendingUp className="h-4 w-4 text-[#C2410C]" />
           </div>
-          <p className="mt-2 text-2xl font-extrabold text-zinc-900 tabular-nums">
-            {formatPaiseInr(metrics.grossPaise)}
+          <p className="mt-2 text-xl font-extrabold text-zinc-900 tabular-nums">
+            {formatPaiseInr(report.grossRevenuePaise)}
           </p>
           <p className="mt-1 text-xs text-stone-500 tabular-nums">
-            Avg ticket: {formatPaiseInr(metrics.avgBillPaise)}
+            {report.billCount} bills · Avg {formatPaiseInr(report.avgBillPaise)}
           </p>
         </div>
 
@@ -184,76 +336,391 @@ export const ReportsPage: React.FC = () => {
             <span className="text-xs font-semibold text-stone-500">Taxable Net Sales</span>
             <Receipt className="h-4 w-4 text-stone-400" />
           </div>
-          <p className="mt-2 text-2xl font-extrabold text-zinc-900 tabular-nums">
-            {formatPaiseInr(metrics.taxableBasePaise)}
+          <p className="mt-2 text-xl font-extrabold text-zinc-900 tabular-nums">
+            {formatPaiseInr(report.taxableNetSalesPaise)}
           </p>
           <p className="mt-1 text-xs text-stone-500 tabular-nums">
-            Service Chg: {formatPaiseInr(metrics.serviceChargePaise)}
+            Discounts: {formatPaiseInr(report.discountPaise, true)}
           </p>
         </div>
 
         <div className="rounded-2xl border border-stone-200 bg-white p-4 shadow-2xs">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-stone-500">
-              Total GST ({state.pricing.foodGstPercent}%)
-            </span>
+            <span className="text-xs font-semibold text-stone-500">Total GST</span>
             <span className="rounded-md bg-orange-50 px-1.5 py-0.5 text-[10px] font-bold text-[#C2410C]">
               CGST + SGST
             </span>
           </div>
-          <p className="mt-2 text-2xl font-extrabold text-zinc-900 tabular-nums">
-            {formatPaiseInr(metrics.totalGstPaise)}
+          <p className="mt-2 text-xl font-extrabold text-zinc-900 tabular-nums">
+            {formatPaiseInr(report.totalGstPaise)}
           </p>
           <p className="mt-1 text-xs text-stone-500 tabular-nums">
-            CGST {formatPaiseInr(metrics.cgstPaise)} · SGST {formatPaiseInr(metrics.sgstPaise)}
+            C: {formatPaiseInr(report.cgstPaise, true)} · S: {formatPaiseInr(report.sgstPaise, true)}
           </p>
         </div>
 
         <div className="rounded-2xl border border-stone-200 bg-white p-4 shadow-2xs">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-stone-500">Discounts Given</span>
-            <Percent className="h-4 w-4 text-stone-400" />
+            <span className="text-xs font-semibold text-stone-500">Stock Spend</span>
+            <Wallet className="h-4 w-4 text-amber-600" />
           </div>
-          <p className="mt-2 text-2xl font-extrabold text-zinc-900 tabular-nums">
-            {formatPaiseInr(metrics.discountPaise)}
+          <p className="mt-2 text-xl font-extrabold text-zinc-900 tabular-nums">
+            {formatPaiseInr(report.stockSpendPaise)}
           </p>
           <p className="mt-1 text-xs text-stone-500 tabular-nums">
-            Applied on {metrics.discountedCount}{' '}
-            {metrics.discountedCount === 1 ? 'bill' : 'bills'}
+            Across {report.spendByVariable.length}{' '}
+            {report.spendByVariable.length === 1 ? 'variable' : 'variables'}
           </p>
+        </div>
+
+        <div className="rounded-2xl border border-stone-200 bg-white p-4 shadow-2xs">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-stone-500">Net Profit (ex-GST)</span>
+            <span
+              className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                report.netProfitPaise >= 0
+                  ? 'bg-emerald-50 text-emerald-700'
+                  : 'bg-red-50 text-red-700'
+              }`}
+            >
+              {report.profitMarginPercent}%
+            </span>
+          </div>
+          <p
+            className={`mt-2 text-xl font-extrabold tabular-nums ${
+              report.netProfitPaise >= 0 ? 'text-emerald-700' : 'text-red-600'
+            }`}
+          >
+            {report.netProfitPaise < 0 ? '-' : ''}
+            {formatPaiseInr(Math.abs(report.netProfitPaise))}
+          </p>
+          <p className="mt-1 text-xs text-stone-500">Net Sales − Stock Spend</p>
         </div>
       </div>
 
-      {/* Payment Modes + Station Mix */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      {/* Period Breakdown Chart & Table */}
+      <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-2xs">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold text-zinc-900">
+              {period === 'today'
+                ? 'Time-of-Day Breakdown'
+                : period === 'weekly'
+                ? 'Daily Revenue & Spend Breakdown (Mon – Sun)'
+                : period === 'monthly'
+                ? 'Weekly Revenue & Spend Breakdown'
+                : period === 'quarterly'
+                ? 'Monthly Breakdown in Quarter'
+                : 'Monthly & Quarterly Annual Breakdown'}
+            </h2>
+            <p className="text-xs text-stone-500">
+              {report.bounds.label} ({report.bounds.sublabel})
+            </p>
+          </div>
+          <div className="flex items-center gap-3 text-[11px] font-semibold text-stone-600">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-xs bg-[#C2410C]" />
+              Gross Revenue
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-xs bg-zinc-800" />
+              Stock Spend
+            </span>
+          </div>
+        </div>
+
+        {/* Visual Bar Chart */}
+        <div className="mb-5 flex h-44 items-end gap-2 overflow-x-auto rounded-xl border border-stone-100 bg-stone-50/50 px-3 pt-4 pb-2">
+          {report.buckets.map((bucket) => {
+            const revPct =
+              maxBucketValue > 0
+                ? Math.max(bucket.grossRevenuePaise > 0 ? 6 : 0, Math.round((bucket.grossRevenuePaise / maxBucketValue) * 100))
+                : 0;
+            const spendPct =
+              maxBucketValue > 0
+                ? Math.max(bucket.stockSpendPaise > 0 ? 6 : 0, Math.round((bucket.stockSpendPaise / maxBucketValue) * 100))
+                : 0;
+
+            return (
+              <div
+                key={bucket.key}
+                className="flex h-full min-w-[54px] flex-1 flex-col items-center justify-end gap-1.5"
+                title={`${bucket.label}: Revenue ${formatPaiseInr(bucket.grossRevenuePaise)} | Spend ${formatPaiseInr(bucket.stockSpendPaise)}`}
+              >
+                <div className="flex h-full w-full items-end justify-center gap-1">
+                  <div
+                    className="w-3.5 rounded-t-md bg-[#C2410C] transition-all duration-300 sm:w-4"
+                    style={{ height: `${revPct}%` }}
+                  />
+                  <div
+                    className="w-3.5 rounded-t-md bg-zinc-800 transition-all duration-300 sm:w-4"
+                    style={{ height: `${spendPct}%` }}
+                  />
+                </div>
+                <span className="max-w-full truncate text-[10px] font-semibold text-stone-500">
+                  {bucket.label}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Quarterly Rollup Strip when viewing Annual */}
+        {report.quarterlyRollup && (
+          <div className="mb-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+            {report.quarterlyRollup.map((q) => (
+              <div
+                key={q.key}
+                className="rounded-xl border border-stone-200 bg-stone-50/70 p-3 text-xs tabular-nums"
+              >
+                <p className="font-bold text-stone-600">{q.label}</p>
+                <p className="mt-1 text-base font-extrabold text-zinc-900">
+                  {formatPaiseInr(q.grossRevenuePaise)}
+                </p>
+                <p className="mt-0.5 text-[11px] text-stone-500">
+                  {q.billCount} bills · Spend {formatPaiseInr(q.stockSpendPaise, true)}
+                </p>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Numeric Breakdown Table */}
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[640px] text-left text-xs">
+            <thead>
+              <tr className="border-b border-stone-200 text-[11px] font-semibold tracking-wider text-stone-400 uppercase">
+                <th className="pr-3 pb-2">Period</th>
+                <th className="px-2 pb-2 text-right">Bills</th>
+                <th className="px-2 pb-2 text-right">Gross Revenue</th>
+                <th className="px-2 pb-2 text-right">Net Sales</th>
+                <th className="px-2 pb-2 text-right">GST</th>
+                <th className="px-2 pb-2 text-right">Stock Spend</th>
+                <th className="pl-2 pb-2 text-right">Net Profit</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-stone-100 whitespace-nowrap tabular-nums">
+              {report.buckets.map((b) => (
+                <tr key={b.key} className="hover:bg-stone-50/70">
+                  <td className="py-2 pr-3 font-semibold text-zinc-800">{b.label}</td>
+                  <td className="px-2 py-2 text-right text-stone-600">{b.billCount}</td>
+                  <td className="px-2 py-2 text-right font-bold text-zinc-900">
+                    {formatPaiseInr(b.grossRevenuePaise)}
+                  </td>
+                  <td className="px-2 py-2 text-right text-stone-700">
+                    {formatPaiseInr(b.netSalesPaise)}
+                  </td>
+                  <td className="px-2 py-2 text-right text-stone-500">
+                    {formatPaiseInr(b.gstPaise)}
+                  </td>
+                  <td className="px-2 py-2 text-right font-semibold text-amber-800">
+                    {formatPaiseInr(b.stockSpendPaise)}
+                  </td>
+                  <td
+                    className={`py-2 pl-2 text-right font-bold ${
+                      b.netProfitPaise >= 0 ? 'text-emerald-700' : 'text-red-600'
+                    }`}
+                  >
+                    {b.netProfitPaise < 0 ? '-' : ''}
+                    {formatPaiseInr(Math.abs(b.netProfitPaise))}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Interactive Revenue & Profit Calculator (Weekly / Monthly / Quarterly / Annually) */}
+      <section className="rounded-2xl border border-orange-200 bg-white p-5 shadow-2xs">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-orange-50 text-[#C2410C]">
+              <Calculator className="h-5 w-5" />
+            </span>
+            <div>
+              <h2 className="text-sm font-bold text-zinc-900">
+                Revenue &amp; Profit Calculator (Weekly · Monthly · Quarterly · Annually)
+              </h2>
+              <p className="text-xs text-stone-500">
+                Project or simulate revenue, GST, stock spend, and net profit across all 4 timeframes
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={syncCalculatorFromLiveSales}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-orange-200 bg-orange-50 px-3 text-xs font-bold text-[#C2410C] transition hover:bg-[#C2410C] hover:text-white"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Auto-fill from Live POS
+          </button>
+        </div>
+
+        {/* Inputs */}
+        <div className="mb-4 grid grid-cols-2 gap-3 rounded-2xl border border-stone-200 bg-stone-50/70 p-3.5 sm:grid-cols-5">
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-stone-600">
+              Daily Orders
+            </label>
+            <input
+              type="number"
+              min="0"
+              step="1"
+              value={calcDailyOrders}
+              onChange={(e) => setCalcDailyOrders(e.target.value)}
+              className="h-9 w-full rounded-lg border border-stone-200 bg-white px-2.5 text-sm font-bold tabular-nums outline-none focus:border-[#C2410C]"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-stone-600">
+              Avg Bill (₹ incl. GST)
+            </label>
+            <div className="relative">
+              <IndianRupee className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-stone-400" />
+              <input
+                type="number"
+                min="0"
+                step="10"
+                value={calcAvgBill}
+                onChange={(e) => setCalcAvgBill(e.target.value)}
+                className="h-9 w-full rounded-lg border border-stone-200 bg-white pr-2.5 pl-7 text-sm font-bold tabular-nums outline-none focus:border-[#C2410C]"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-stone-600">
+              Open Days / Week
+            </label>
+            <input
+              type="number"
+              min="1"
+              max="7"
+              step="1"
+              value={calcOpDays}
+              onChange={(e) => setCalcOpDays(e.target.value)}
+              className="h-9 w-full rounded-lg border border-stone-200 bg-white px-2.5 text-sm font-bold tabular-nums outline-none focus:border-[#C2410C]"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-stone-600">
+              Daily Stock Spend (₹)
+            </label>
+            <div className="relative">
+              <IndianRupee className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-stone-400" />
+              <input
+                type="number"
+                min="0"
+                step="100"
+                value={calcDailySpend}
+                onChange={(e) => setCalcDailySpend(e.target.value)}
+                className="h-9 w-full rounded-lg border border-stone-200 bg-white pr-2.5 pl-7 text-sm font-bold tabular-nums outline-none focus:border-[#C2410C]"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-stone-600">
+              GST Rate (%)
+            </label>
+            <input
+              type="number"
+              min="0"
+              max="28"
+              step="0.5"
+              value={calcGstPct}
+              onChange={(e) => setCalcGstPct(e.target.value)}
+              className="h-9 w-full rounded-lg border border-stone-200 bg-white px-2.5 text-sm font-bold tabular-nums outline-none focus:border-[#C2410C]"
+            />
+          </div>
+        </div>
+
+        {/* Calculated Output Table */}
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[740px] text-left text-xs">
+            <thead>
+              <tr className="border-b border-stone-200 text-[11px] font-semibold tracking-wider text-stone-400 uppercase">
+                <th className="pr-3 pb-2.5">Timeframe</th>
+                <th className="px-2.5 pb-2.5 text-right">Days</th>
+                <th className="px-2.5 pb-2.5 text-right">Est. Orders</th>
+                <th className="px-2.5 pb-2.5 text-right">Gross Revenue</th>
+                <th className="px-2.5 pb-2.5 text-right">Net Revenue</th>
+                <th className="px-2.5 pb-2.5 text-right">GST</th>
+                <th className="px-2.5 pb-2.5 text-right">Stock Spend</th>
+                <th className="pl-2.5 pb-2.5 text-right">Est. Net Profit</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-stone-100 whitespace-nowrap tabular-nums">
+              {projections.map((row) => (
+                <tr key={row.id} className="hover:bg-orange-50/30">
+                  <td className="py-2.5 pr-3 font-extrabold text-zinc-900">{row.label}</td>
+                  <td className="px-2.5 py-2.5 text-right text-stone-500">{row.operatingDays}d</td>
+                  <td className="px-2.5 py-2.5 text-right font-semibold text-stone-700">
+                    {row.estimatedOrders.toLocaleString('en-IN')}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right font-extrabold text-[#C2410C]">
+                    {formatPaiseInr(row.grossRevenuePaise, true)}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right font-semibold text-zinc-800">
+                    {formatPaiseInr(row.netRevenuePaise, true)}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right text-stone-500">
+                    {formatPaiseInr(row.gstPaise, true)}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right font-semibold text-amber-800">
+                    {formatPaiseInr(row.stockSpendPaise, true)}
+                  </td>
+                  <td className="py-2.5 pl-2.5 text-right">
+                    <span
+                      className={`font-extrabold ${
+                        row.netProfitPaise >= 0 ? 'text-emerald-700' : 'text-red-600'
+                      }`}
+                    >
+                      {row.netProfitPaise < 0 ? '-' : ''}
+                      {formatPaiseInr(Math.abs(row.netProfitPaise), true)}
+                    </span>
+                    <span className="ml-1.5 text-[10px] font-semibold text-stone-400">
+                      ({row.marginPercent}%)
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Payment Modes + Stock Spend by Variable + Top Selling Items */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        {/* Payment Modes */}
         <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-2xs">
           <h2 className="mb-4 text-sm font-bold text-zinc-900">Payment Mode Breakdown</h2>
           <div className="space-y-4">
             {paymentRows.map((row) => {
               const Icon = row.icon;
-              const stat = metrics.paymentModes[row.id];
+              const stat = report.paymentModes[row.id];
               const pct =
-                metrics.grossPaise > 0
-                  ? Math.round((stat.totalPaise / metrics.grossPaise) * 100)
+                report.grossRevenuePaise > 0
+                  ? Math.round((stat.totalPaise / report.grossRevenuePaise) * 100)
                   : 0;
               return (
                 <div key={row.id}>
-                  <div className="mb-1.5 flex items-center justify-between text-sm">
+                  <div className="mb-1.5 flex items-center justify-between text-xs">
                     <div className="flex items-center gap-2 font-semibold text-zinc-800">
                       <Icon className="h-4 w-4 text-[#C2410C]" />
                       <span>{row.label}</span>
-                      <span className="text-xs font-normal text-stone-500 tabular-nums">
-                        ({stat.count} {stat.count === 1 ? 'bill' : 'bills'})
+                      <span className="font-normal text-stone-500 tabular-nums">
+                        ({stat.count})
                       </span>
                     </div>
                     <div className="flex items-center gap-2 tabular-nums">
-                      <span className="text-xs font-semibold text-stone-500">{pct}%</span>
+                      <span className="font-semibold text-stone-500">{pct}%</span>
                       <span className="font-bold text-zinc-900">
                         {formatPaiseInr(stat.totalPaise)}
                       </span>
                     </div>
                   </div>
-                  <div className="h-2.5 w-full overflow-hidden rounded-full bg-stone-100">
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-stone-100">
                     <div
                       className="h-full rounded-full bg-[#C2410C] transition-all duration-300"
                       style={{ width: `${pct}%` }}
@@ -265,117 +732,153 @@ export const ReportsPage: React.FC = () => {
           </div>
         </section>
 
+        {/* Stock Spend by Variable */}
+        <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-2xs">
+          <h2 className="mb-4 text-sm font-bold text-zinc-900">
+            Stock Spend by Variable
+          </h2>
+          {report.spendByVariable.length === 0 ? (
+            <p className="py-8 text-center text-xs text-stone-400">
+              No stock spend recorded in {report.bounds.label.toLowerCase()}.
+            </p>
+          ) : (
+            <div className="space-y-3">
+              {report.spendByVariable.map((v) => {
+                const pct =
+                  report.stockSpendPaise > 0
+                    ? Math.round((v.amountPaise / report.stockSpendPaise) * 100)
+                    : 0;
+                return (
+                  <div key={v.variableId}>
+                    <div className="mb-1 flex items-center justify-between gap-2 text-xs">
+                      <span className="truncate font-semibold text-zinc-800">{v.name}</span>
+                      <span className="shrink-0 font-bold text-zinc-900 tabular-nums">
+                        {formatPaiseInr(v.amountPaise)}
+                      </span>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-stone-100">
+                      <div
+                        className="h-full rounded-full bg-zinc-800 transition-all duration-300"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Top Selling Items */}
         <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-2xs">
           <h2 className="mb-4 text-sm font-bold text-zinc-900">Top Selling Items</h2>
-          {metrics.topItems.length === 0 ? (
-            <p className="py-8 text-center text-sm text-stone-400">No items sold yet.</p>
+          {report.topItems.length === 0 ? (
+            <p className="py-8 text-center text-xs text-stone-400">
+              No items sold in {report.bounds.label.toLowerCase()}.
+            </p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="border-b border-stone-100 text-[11px] font-semibold tracking-wider text-stone-400 uppercase">
-                    <th className="pb-2">Item</th>
-                    <th className="pb-2">Station</th>
-                    <th className="pb-2 text-right">Qty</th>
-                    <th className="pb-2 text-right">Net Sales</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-stone-100">
-                  {metrics.topItems.map((item, idx) => (
-                    <tr key={item.name}>
-                      <td className="py-2.5 pr-2 font-semibold text-zinc-900">
-                        <span className="mr-2 text-xs text-stone-400 tabular-nums">
-                          {idx + 1}.
-                        </span>
-                        {item.name}
-                      </td>
-                      <td className="py-2.5 pr-2">
-                        <span className="rounded-md bg-stone-100 px-2 py-0.5 text-[11px] font-medium text-stone-600 capitalize">
-                          {item.station}
-                        </span>
-                      </td>
-                      <td className="py-2.5 text-right font-semibold text-stone-700 tabular-nums">
-                        {item.qty}
-                      </td>
-                      <td className="py-2.5 text-right font-bold text-zinc-900 tabular-nums">
-                        {formatPaiseInr(item.revenuePaise)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div className="space-y-2">
+              {report.topItems.map((item, idx) => (
+                <div
+                  key={item.name}
+                  className="flex items-center justify-between gap-2 border-b border-stone-100 pb-2 text-xs last:border-b-0 last:pb-0"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-semibold text-zinc-900">
+                      <span className="mr-1.5 text-stone-400 tabular-nums">{idx + 1}.</span>
+                      {item.name}
+                    </p>
+                    <span className="text-[10px] font-medium text-stone-400 capitalize">
+                      {item.station} · {item.qty} sold
+                    </span>
+                  </div>
+                  <span className="shrink-0 font-bold text-zinc-900 tabular-nums">
+                    {formatPaiseInr(item.revenuePaise)}
+                  </span>
+                </div>
+              ))}
             </div>
           )}
         </section>
       </div>
 
-      {/* Recent Invoices Table */}
+      {/* Period GST Invoices Table */}
       <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-2xs">
-        <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-sm font-bold text-zinc-900">Today&apos;s GST Invoices</h2>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-bold text-zinc-900">
+            GST Invoices — {report.bounds.label} ({report.orders.length})
+          </h2>
           <span className="text-xs text-stone-500">Tap any invoice to view/print 58mm receipt</span>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead>
-              <tr className="border-b border-stone-200 text-[11px] font-semibold tracking-wider text-stone-400 uppercase">
-                <th className="pb-2.5">Invoice #</th>
-                <th className="pb-2.5">Time</th>
-                <th className="pb-2.5">Table / Source</th>
-                <th className="pb-2.5">Mode</th>
-                <th className="pb-2.5 text-right">GST</th>
-                <th className="pb-2.5 text-right">Total</th>
-                <th className="pb-2.5 text-right">Receipt</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-stone-100">
-              {paidOrders.map((order) => (
-                <tr key={order.id} className="hover:bg-stone-50/80">
-                  <td className="py-3 pr-3 font-mono-receipt text-xs font-bold text-zinc-900">
-                    {order.invoiceNumber}
-                  </td>
-                  <td className="py-3 pr-3 text-xs text-stone-500 tabular-nums">
-                    {new Date(order.paidAt || order.createdAt).toLocaleTimeString('en-IN', {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                      hour12: true,
-                    })}
-                  </td>
-                  <td className="py-3 pr-3 text-xs font-semibold text-zinc-800">
-                    {order.tableLabel}
-                    {order.source === 'guest' && (
-                      <span className="ml-1.5 rounded bg-orange-50 px-1.5 py-0.5 text-[10px] font-bold text-[#C2410C]">
-                        Guest QR
-                      </span>
-                    )}
-                  </td>
-                  <td className="py-3 pr-3">
-                    <span className="rounded-md bg-stone-100 px-2 py-0.5 text-[11px] font-bold text-stone-700 uppercase">
-                      {order.paymentMode}
-                    </span>
-                  </td>
-                  <td className="py-3 pr-3 text-right text-xs text-stone-600 tabular-nums">
-                    {formatPaiseInr(order.totalGstPaise)}
-                  </td>
-                  <td className="py-3 pr-3 text-right font-bold text-zinc-900 tabular-nums">
-                    {formatPaiseInr(order.totalGrossPaise)}
-                  </td>
-                  <td className="py-3 text-right">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedOrder(order)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-zinc-700 transition hover:border-[#C2410C] hover:text-[#C2410C]"
-                    >
-                      <UtensilsCrossed className="h-3.5 w-3.5" />
-                      58mm
-                    </button>
-                  </td>
+        {report.orders.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-stone-200 bg-stone-50/70 py-8 text-center text-xs text-stone-500">
+            No paid bills recorded in {report.bounds.label} ({report.bounds.sublabel}).
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="border-b border-stone-200 text-[11px] font-semibold tracking-wider text-stone-400 uppercase">
+                  <th className="pb-2.5">Invoice #</th>
+                  <th className="pb-2.5">Date &amp; Time</th>
+                  <th className="pb-2.5">Table / Source</th>
+                  <th className="pb-2.5">Mode</th>
+                  <th className="pb-2.5 text-right">GST</th>
+                  <th className="pb-2.5 text-right">Total</th>
+                  <th className="pb-2.5 text-right">Receipt</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody className="divide-y divide-stone-100">
+                {report.orders.map((order) => (
+                  <tr key={order.id} className="hover:bg-stone-50/80">
+                    <td className="py-3 pr-3 font-mono-receipt text-xs font-bold text-zinc-900">
+                      {order.invoiceNumber}
+                    </td>
+                    <td className="py-3 pr-3 text-xs text-stone-500 tabular-nums">
+                      {new Date(order.paidAt || order.createdAt).toLocaleString('en-IN', {
+                        day: 'numeric',
+                        month: 'short',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        hour12: true,
+                      })}
+                    </td>
+                    <td className="py-3 pr-3 text-xs font-semibold text-zinc-800">
+                      {order.tableLabel}
+                      {order.source === 'guest' && (
+                        <span className="ml-1.5 rounded bg-orange-50 px-1.5 py-0.5 text-[10px] font-bold text-[#C2410C]">
+                          Guest QR
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 pr-3">
+                      <span className="rounded-md bg-stone-100 px-2 py-0.5 text-[11px] font-bold text-stone-700 uppercase">
+                        {order.paymentMode}
+                      </span>
+                    </td>
+                    <td className="py-3 pr-3 text-right text-xs text-stone-600 tabular-nums">
+                      {formatPaiseInr(order.totalGstPaise)}
+                    </td>
+                    <td className="py-3 pr-3 text-right font-bold text-zinc-900 tabular-nums">
+                      {formatPaiseInr(order.totalGrossPaise)}
+                    </td>
+                    <td className="py-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedOrder(order)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-zinc-700 transition hover:border-[#C2410C] hover:text-[#C2410C]"
+                      >
+                        <UtensilsCrossed className="h-3.5 w-3.5" />
+                        58mm
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
 
       {selectedOrder && (

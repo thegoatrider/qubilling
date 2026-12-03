@@ -68,6 +68,10 @@ export const AppHeader: React.FC = () => {
     setEditingName(false);
   };
 
+  const defaultGuestTable =
+    state.tables.find((t) => t.number === 3) || state.tables[0];
+  const guestTableNum = defaultGuestTable?.number ?? 1;
+
   const navItems = [
     {
       to: '/',
@@ -84,8 +88,8 @@ export const AppHeader: React.FC = () => {
       badgeColor: 'bg-[#C2410C] text-white',
     },
     {
-      to: '/guest?table=3',
-      label: 'Guest T3',
+      to: `/guest?table=${guestTableNum}`,
+      label: `Guest T${guestTableNum}`,
       icon: Smartphone,
       matchPrefix: '/guest',
     },

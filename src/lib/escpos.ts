@@ -1,0 +1,272 @@
+/**
+ * Pure ASCII-Safe ESC/POS Receipt & KOT Ticket Formatter
+ * Extracted from reference-logic/escpos.ts (pure formatting functions only).
+ * Enforces 32-column 2-inch (58mm) ASCII-only formatting ("Rs." instead of ₹).
+ */
+
+import type { Station } from './pricing-tax-engine';
+
+export interface StructuredPrintJobData {
+  restaurantName?: string;
+  restaurantAddress?: string;
+  orderNumber: string;
+  tableNumber: string;
+  kotNumber?: string;
+  station?: Station;
+  type: 'kot_ticket' | 'cancelled_slip' | 'customer_receipt' | 'test_slip';
+  createdAt: string;
+  printerName?: string;
+  items: Array<{
+    name: string;
+    quantity: number;
+    unitPricePaise?: number;
+    specialInstructions?: string;
+    modifiers?: string[];
+  }>;
+  subtotalPaise?: number;
+  discountPaise?: number;
+  discountReason?: string;
+  serviceChargePaise?: number;
+  serviceChargePercent?: number;
+  cgstPaise?: number;
+  sgstPaise?: number;
+  gstPercent?: number;
+  totalGrossPaise?: number;
+  invoiceNumber?: string;
+  gstin?: string;
+  paymentMode?: 'cash' | 'card' | 'upi';
+  cashTenderedPaise?: number;
+  changeDuePaise?: number;
+  reprintCount?: number;
+  specialInstructions?: string;
+}
+
+export const ESC_POS_COMMANDS = {
+  INIT: '\x1b\x40',                     // ESC @ (Initialize printer)
+  KICK_DRAWER: '\x1b\x70\x00\x19\xfa',  // ESC p 0 25 250 (Cash drawer kick pulse)
+  BUZZER_BEEP: '\x1b\x42\x02\x02',      // ESC B 2 2 (2 short kitchen beeps)
+  CUT_FULL: '\x1d\x56\x00',             // GS V 0 (Full cut)
+  CUT_PARTIAL: '\x1d\x56\x42\x00',      // GS V 'B' 0 (Feed + partial cut)
+} as const;
+
+/**
+ * Encodes a structured print job into raw ASCII-safe ESC/POS bytes ready for
+ * WebUSB / WebSerial thermal printers (zero non-ASCII UTF-8 bytes).
+ */
+export function buildEscPosBytes(
+  job: StructuredPrintJobData,
+  width: 32 | 48 = 32,
+  options?: {
+    cut?: boolean;
+    buzzer?: boolean;
+    kickDrawer?: boolean;
+  }
+): Uint8Array {
+  const asciiBody = renderStructuredJobToAscii(job, width);
+  let payload = ESC_POS_COMMANDS.INIT + asciiBody + '\n\n\n\n';
+
+  if (options?.buzzer && job.type === 'kot_ticket') {
+    payload += ESC_POS_COMMANDS.BUZZER_BEEP;
+  }
+  if (options?.kickDrawer && job.type === 'customer_receipt' && job.paymentMode === 'cash') {
+    payload += ESC_POS_COMMANDS.KICK_DRAWER;
+  }
+  if (options?.cut !== false) {
+    payload += ESC_POS_COMMANDS.CUT_PARTIAL;
+  }
+
+  const bytes = new Uint8Array(payload.length);
+  for (let i = 0; i < payload.length; i++) {
+    bytes[i] = payload.charCodeAt(i) & 0xff;
+  }
+  return bytes;
+}
+
+/**
+ * Strips diacritics and replaces non-ASCII characters (including ₹ -> Rs.).
+ */
+export function sanitizeAscii(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/₹/g, 'Rs. ')
+    .replace(/[^\x20-\x7E\n\r]/g, '');
+}
+
+function centerLine(text: string, width = 32): string {
+  const clean = sanitizeAscii(text).slice(0, width);
+  const pad = Math.max(0, Math.floor((width - clean.length) / 2));
+  return ' '.repeat(pad) + clean;
+}
+
+function twoColumnLine(left: string, right: string, width = 32): string {
+  const cleanLeft = sanitizeAscii(left);
+  const cleanRight = sanitizeAscii(right);
+  if (cleanLeft.length + cleanRight.length + 1 > width) {
+    const maxLeft = Math.max(4, width - cleanRight.length - 1);
+    const trimmed = cleanLeft.slice(0, maxLeft);
+    const gap = Math.max(1, width - trimmed.length - cleanRight.length);
+    return trimmed + ' '.repeat(gap) + cleanRight;
+  }
+  const spacing = Math.max(1, width - cleanLeft.length - cleanRight.length);
+  return cleanLeft + ' '.repeat(spacing) + cleanRight;
+}
+
+function formatRs(paise: number): string {
+  const sign = paise < 0 ? '-' : '';
+  return `${sign}Rs.${(Math.abs(paise) / 100).toFixed(2)}`;
+}
+
+/**
+ * Renders structured print job data into strictly ASCII-safe 32-col (58mm) plain text.
+ */
+export function renderStructuredJobToAscii(
+  job: StructuredPrintJobData,
+  width: 32 | 48 = 32
+): string {
+  const separator = '-'.repeat(width);
+  const doubleSeparator = '='.repeat(width);
+  const lines: string[] = [];
+  const restName = (job.restaurantName || 'SAFFRON & BEAN BISTRO').toUpperCase();
+  const restAddr = job.restaurantAddress || 'Indiranagar, Bengaluru';
+  const dt = new Date(job.createdAt);
+  const dateStr = dt.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: '2-digit',
+    year: '2-digit',
+  });
+  const timeStr = dt.toLocaleTimeString('en-IN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+
+  if (job.type === 'test_slip') {
+    lines.push(doubleSeparator);
+    lines.push(centerLine('*** PRINTER TEST SLIP ***', width));
+    lines.push(centerLine(restName, width));
+    lines.push(separator);
+    lines.push(twoColumnLine('Printer:', (job.printerName || 'OS Default').slice(0, width - 9), width));
+    lines.push(twoColumnLine('Width:', `${width} Cols (${width === 32 ? '58mm' : '80mm'})`, width));
+    lines.push(twoColumnLine('Status:', 'ONLINE & READY', width));
+    lines.push(twoColumnLine('Tested:', `${dateStr} ${timeStr}`, width));
+    lines.push(separator);
+    lines.push(centerLine('0123456789 ABCDEFGHIJKLMNOP', width));
+    lines.push(centerLine('ASCII Rs. 1,234.50 OK', width));
+    lines.push(doubleSeparator);
+    lines.push(centerLine('[PRINTER TEST PASSED]', width));
+    return lines.join('\n');
+  }
+
+  if (job.type === 'kot_ticket') {
+    lines.push(centerLine(restName, width));
+    if (job.reprintCount && job.reprintCount > 0) {
+      lines.push(doubleSeparator);
+      lines.push(centerLine(`*** REPRINT #${job.reprintCount} ***`, width));
+      lines.push(doubleSeparator);
+    } else {
+      lines.push(centerLine('*** KITCHEN ORDER TICKET ***', width));
+    }
+    lines.push(centerLine(`STATION: ${(job.station || 'MAIN').toUpperCase()}`, width));
+    lines.push(separator);
+    lines.push(twoColumnLine(job.tableNumber, timeStr, width));
+    lines.push(twoColumnLine('KOT:', job.kotNumber || 'N/A', width));
+    lines.push(twoColumnLine('Order:', job.orderNumber, width));
+    if (job.specialInstructions) {
+      lines.push(separator);
+      lines.push(`NOTE: ${sanitizeAscii(job.specialInstructions).toUpperCase()}`);
+    }
+    lines.push(separator);
+    lines.push(twoColumnLine('QTY  ITEM', '', width));
+    lines.push(separator);
+
+    for (const item of job.items) {
+      lines.push(`${String(item.quantity).padStart(2, ' ')}x ${sanitizeAscii(item.name)}`);
+      if (item.modifiers && item.modifiers.length > 0) {
+        lines.push(`    + ${sanitizeAscii(item.modifiers.join(', '))}`);
+      }
+      if (item.specialInstructions) {
+        lines.push(`    * ${sanitizeAscii(item.specialInstructions).toUpperCase()}`);
+      }
+    }
+
+    lines.push(separator);
+    lines.push(centerLine('[END OF KOT]', width));
+    return lines.join('\n');
+  }
+
+  // Customer Tax Invoice / 58mm Receipt
+  lines.push(centerLine(restName, width));
+  lines.push(centerLine(restAddr, width));
+  if (job.gstin) {
+    lines.push(centerLine(`GSTIN: ${job.gstin}`, width));
+  }
+  lines.push(centerLine('TAX INVOICE (DEMO)', width));
+  lines.push(separator);
+  lines.push(twoColumnLine('Inv:', job.invoiceNumber || job.orderNumber, width));
+  lines.push(twoColumnLine(job.tableNumber, `${dateStr} ${timeStr}`, width));
+  lines.push(separator);
+  lines.push(twoColumnLine('QTY ITEM', 'AMT (Rs.)', width));
+  lines.push(separator);
+
+  for (const item of job.items) {
+    const lineAmt =
+      item.unitPricePaise !== undefined
+        ? formatRs(item.unitPricePaise * item.quantity)
+        : '';
+    lines.push(twoColumnLine(`${item.quantity}x ${item.name}`, lineAmt, width));
+    if (item.modifiers && item.modifiers.length > 0) {
+      lines.push(`   + ${sanitizeAscii(item.modifiers.join(', '))}`.slice(0, width));
+    }
+    if (item.specialInstructions) {
+      lines.push(`   * ${sanitizeAscii(item.specialInstructions)}`.slice(0, width));
+    }
+  }
+
+  lines.push(separator);
+  if (job.subtotalPaise !== undefined) {
+    lines.push(twoColumnLine('Subtotal:', formatRs(job.subtotalPaise), width));
+  }
+  if (job.discountPaise && job.discountPaise > 0) {
+    lines.push(twoColumnLine('Discount:', `-${formatRs(job.discountPaise)}`, width));
+    if (job.discountReason) {
+      lines.push(`  (${sanitizeAscii(job.discountReason)})`.slice(0, width));
+    }
+  }
+  if (job.serviceChargePaise && job.serviceChargePaise > 0) {
+    const scLabel = job.serviceChargePercent
+      ? `Service Chg (${job.serviceChargePercent}%):`
+      : 'Service Charge:';
+    lines.push(twoColumnLine(scLabel, formatRs(job.serviceChargePaise), width));
+  }
+  const gstPct = job.gstPercent ?? 5;
+  const halfRate = (gstPct / 2).toFixed(1);
+  if (gstPct === 0) {
+    lines.push(twoColumnLine('GST (0%):', formatRs(0), width));
+  } else {
+    if (job.cgstPaise !== undefined) {
+      lines.push(twoColumnLine(`CGST (${halfRate}%):`, formatRs(job.cgstPaise), width));
+    }
+    if (job.sgstPaise !== undefined) {
+      lines.push(twoColumnLine(`SGST (${halfRate}%):`, formatRs(job.sgstPaise), width));
+    }
+  }
+  lines.push(doubleSeparator);
+  if (job.totalGrossPaise !== undefined) {
+    lines.push(twoColumnLine('GRAND TOTAL:', formatRs(job.totalGrossPaise), width));
+  }
+  if (job.paymentMode) {
+    lines.push(twoColumnLine('Paid Via:', job.paymentMode.toUpperCase(), width));
+  }
+  if (job.cashTenderedPaise && job.cashTenderedPaise > 0) {
+    lines.push(twoColumnLine('Cash Tendered:', formatRs(job.cashTenderedPaise), width));
+  }
+  if (job.changeDuePaise && job.changeDuePaise > 0) {
+    lines.push(twoColumnLine('Change Due:', formatRs(job.changeDuePaise), width));
+  }
+  lines.push(doubleSeparator);
+  lines.push(centerLine('Thank You! Visit Again.', width));
+  lines.push(centerLine('Demo Build - Sample GSTIN', width));
+
+  return lines.join('\n');
+}

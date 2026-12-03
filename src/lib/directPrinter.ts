@@ -1,0 +1,585 @@
+/**
+ * Direct Chrome WebUSB + Web Bluetooth + WebSerial Silent Thermal Printer Driver
+ * Zero dialog boxes: streams raw thermal printer bytes directly to a USB or Bluetooth printer.
+ */
+
+import { buildEscPosBytes, type StructuredPrintJobData } from './escpos';
+
+// Minimal WebUSB, Web Bluetooth & WebSerial types (strict-TS safe)
+interface WebUsbEndpoint {
+  endpointNumber: number;
+  direction: 'in' | 'out';
+  type: 'bulk' | 'interrupt' | 'isochronous';
+}
+
+interface WebUsbAlternate {
+  interfaceClass: number;
+  endpoints: WebUsbEndpoint[];
+}
+
+interface WebUsbInterface {
+  interfaceNumber: number;
+  alternate: WebUsbAlternate;
+  alternates: WebUsbAlternate[];
+}
+
+interface WebUsbConfiguration {
+  configurationValue: number;
+  interfaces: WebUsbInterface[];
+}
+
+interface WebUsbDevice {
+  vendorId: number;
+  productId: number;
+  productName?: string;
+  manufacturerName?: string;
+  opened: boolean;
+  configuration: WebUsbConfiguration | null;
+  configurations: WebUsbConfiguration[];
+  open(): Promise<void>;
+  close(): Promise<void>;
+  selectConfiguration(configurationValue: number): Promise<void>;
+  claimInterface(interfaceNumber: number): Promise<void>;
+  releaseInterface(interfaceNumber: number): Promise<void>;
+  transferOut(endpointNumber: number, data: BufferSource): Promise<{ status: string }>;
+}
+
+interface WebUsbNavigator {
+  getDevices(): Promise<WebUsbDevice[]>;
+  requestDevice(options: { filters: Array<Record<string, number>> }): Promise<WebUsbDevice>;
+  addEventListener(type: 'disconnect', listener: (ev: { device: WebUsbDevice }) => void): void;
+}
+
+interface WebBluetoothCharacteristic {
+  uuid: string;
+  properties: {
+    write?: boolean;
+    writeWithoutResponse?: boolean;
+  };
+  writeValue(value: BufferSource): Promise<void>;
+  writeValueWithoutResponse?(value: BufferSource): Promise<void>;
+}
+
+interface WebBluetoothService {
+  uuid: string;
+  getCharacteristics(): Promise<WebBluetoothCharacteristic[]>;
+}
+
+interface WebBluetoothGattServer {
+  connected: boolean;
+  connect(): Promise<WebBluetoothGattServer>;
+  disconnect(): void;
+  getPrimaryServices(): Promise<WebBluetoothService[]>;
+}
+
+interface WebBluetoothDevice {
+  id: string;
+  name?: string;
+  gatt?: WebBluetoothGattServer;
+  addEventListener(type: 'gattserverdisconnected', listener: () => void): void;
+}
+
+interface WebBluetoothNavigator {
+  requestDevice(options: {
+    acceptAllDevices?: boolean;
+    optionalServices?: string[];
+  }): Promise<WebBluetoothDevice>;
+}
+
+interface WebSerialPort {
+  readable: ReadableStream<Uint8Array> | null;
+  writable: WritableStream<Uint8Array> | null;
+  open(options: { baudRate: number }): Promise<void>;
+  close(): Promise<void>;
+  getInfo?: () => { usbVendorId?: number; usbProductId?: number };
+}
+
+interface WebSerialNavigator {
+  getPorts(): Promise<WebSerialPort[]>;
+  requestPort(): Promise<WebSerialPort>;
+  addEventListener(type: 'disconnect', listener: (ev: { target: WebSerialPort }) => void): void;
+}
+
+// Common GATT service UUIDs used by 58mm/80mm Bluetooth thermal printers
+const BLE_THERMAL_PRINTER_SERVICES = [
+  '000018f0-0000-1000-8000-00805f9b34fb',
+  'e7810a71-73ae-499d-8c15-faa9aef0c3f2',
+  '49535343-fe7d-4ae5-8fa9-9fafd205e455',
+  '0000ff00-0000-1000-8000-00805f9b34fb',
+  '0000ae30-0000-1000-8000-00805f9b34fb',
+  '0000ffe0-0000-1000-8000-00805f9b34fb',
+  '0000af30-0000-1000-8000-00805f9b34fb',
+  'bef8d6c9-9c21-4c9e-b632-bd58c1009f9f',
+];
+
+export type DirectTransport = 'usb' | 'bluetooth' | 'serial' | null;
+
+export interface DirectPrinterState {
+  supportedUsb: boolean;
+  supportedBluetooth: boolean;
+  supportedSerial: boolean;
+  connected: boolean;
+  transport: DirectTransport;
+  deviceName: string | null;
+  lastError: string | null;
+}
+
+export interface DirectPrintOptions {
+  paperWidth: 32 | 48;
+  cut?: boolean;
+  buzzer?: boolean;
+  kickDrawer?: boolean;
+}
+
+type Listener = (state: DirectPrinterState) => void;
+
+function getUsb(): WebUsbNavigator | null {
+  if (typeof navigator === 'undefined') return null;
+  return ((navigator as unknown as { usb?: WebUsbNavigator }).usb) || null;
+}
+
+function getBluetooth(): WebBluetoothNavigator | null {
+  if (typeof navigator === 'undefined') return null;
+  return ((navigator as unknown as { bluetooth?: WebBluetoothNavigator }).bluetooth) || null;
+}
+
+function getSerial(): WebSerialNavigator | null {
+  if (typeof navigator === 'undefined') return null;
+  return ((navigator as unknown as { serial?: WebSerialNavigator }).serial) || null;
+}
+
+class DirectThermalPrinterManager {
+  private usbDevice: WebUsbDevice | null = null;
+  private usbInterfaceNumber = 0;
+  private usbOutEndpoint = 1;
+
+  private bleDevice: WebBluetoothDevice | null = null;
+  private bleWriteChar: WebBluetoothCharacteristic | null = null;
+
+  private serialPort: WebSerialPort | null = null;
+  private serialOpened = false;
+  private serialBaudRate = 9600;
+
+  private writeQueue: Promise<void> = Promise.resolve();
+  private listeners = new Set<Listener>();
+
+  private state: DirectPrinterState = {
+    supportedUsb: Boolean(getUsb()),
+    supportedBluetooth: Boolean(getBluetooth()),
+    supportedSerial: Boolean(getSerial()),
+    connected: false,
+    transport: null,
+    deviceName: null,
+    lastError: null,
+  };
+
+  constructor() {
+    const usb = getUsb();
+    if (usb) {
+      usb.addEventListener('disconnect', (ev) => {
+        if (this.usbDevice && ev.device === this.usbDevice) {
+          this.usbDevice = null;
+          this.updateState({
+            connected: false,
+            transport: null,
+            deviceName: null,
+            lastError: 'USB printer disconnected',
+          });
+        }
+      });
+    }
+
+    const serial = getSerial();
+    if (serial) {
+      serial.addEventListener('disconnect', (ev) => {
+        if (this.serialPort && ev.target === this.serialPort) {
+          this.serialPort = null;
+          this.serialOpened = false;
+          this.updateState({
+            connected: false,
+            transport: null,
+            deviceName: null,
+            lastError: 'Printer disconnected',
+          });
+        }
+      });
+    }
+
+    // Attempt silent auto-reconnect to any previously authorized USB/Serial printer on page load
+    void this.tryAutoReconnect();
+  }
+
+  private emit() {
+    const snapshot = { ...this.state };
+    for (const listener of this.listeners) {
+      listener(snapshot);
+    }
+  }
+
+  private updateState(patch: Partial<DirectPrinterState>) {
+    this.state = { ...this.state, ...patch };
+    this.emit();
+  }
+
+  public getState(): DirectPrinterState {
+    return { ...this.state };
+  }
+
+  public subscribe(listener: Listener): () => void {
+    this.listeners.add(listener);
+    listener(this.getState());
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private async openUsbDevice(device: WebUsbDevice): Promise<void> {
+    if (!device.opened) {
+      await device.open();
+    }
+    if (!device.configuration) {
+      const cfgVal = device.configurations[0]?.configurationValue ?? 1;
+      await device.selectConfiguration(cfgVal);
+    }
+
+    const interfaces = device.configuration?.interfaces || [];
+    let chosenInterface: WebUsbInterface | null = null;
+    let chosenEndpoint: WebUsbEndpoint | null = null;
+
+    for (const iface of interfaces) {
+      const alt = iface.alternate || iface.alternates[0];
+      if (!alt) continue;
+      const outEp =
+        alt.endpoints.find((e) => e.direction === 'out' && e.type === 'bulk') ||
+        alt.endpoints.find((e) => e.direction === 'out');
+      if (outEp) {
+        if (alt.interfaceClass === 7) {
+          chosenInterface = iface;
+          chosenEndpoint = outEp;
+          break;
+        }
+        if (!chosenInterface) {
+          chosenInterface = iface;
+          chosenEndpoint = outEp;
+        }
+      }
+    }
+
+    if (!chosenInterface || !chosenEndpoint) {
+      throw new Error('No printable USB endpoint found on this device.');
+    }
+
+    await device.claimInterface(chosenInterface.interfaceNumber);
+    this.usbDevice = device;
+    this.usbInterfaceNumber = chosenInterface.interfaceNumber;
+    this.usbOutEndpoint = chosenEndpoint.endpointNumber;
+
+    const label =
+      [device.manufacturerName, device.productName].filter(Boolean).join(' ').trim() ||
+      `USB Printer (${device.vendorId.toString(16)}:${device.productId.toString(16)})`;
+
+    this.updateState({
+      connected: true,
+      transport: 'usb',
+      deviceName: label,
+      lastError: null,
+    });
+  }
+
+  private async openSerialPort(port: WebSerialPort, baudRate: number): Promise<void> {
+    if (!port.writable) {
+      await port.open({ baudRate });
+    }
+    this.serialPort = port;
+    this.serialOpened = true;
+    this.serialBaudRate = baudRate;
+
+    const info = port.getInfo?.();
+    const label =
+      info?.usbVendorId && info?.usbProductId
+        ? `Thermal Printer (${info.usbVendorId.toString(16)}:${info.usbProductId.toString(16)})`
+        : 'Thermal Printer (COM)';
+
+    this.updateState({
+      connected: true,
+      transport: 'serial',
+      deviceName: label,
+      lastError: null,
+    });
+  }
+
+  public async tryAutoReconnect(baudRate = 9600): Promise<boolean> {
+    const usb = getUsb();
+    if (usb) {
+      try {
+        const devices = await usb.getDevices();
+        if (devices.length > 0) {
+          await this.openUsbDevice(devices[0]);
+          return true;
+        }
+      } catch {
+        // Ignore silent auto-reconnect errors
+      }
+    }
+
+    const serial = getSerial();
+    if (serial) {
+      try {
+        const ports = await serial.getPorts();
+        if (ports.length > 0) {
+          await this.openSerialPort(ports[0], baudRate);
+          return true;
+        }
+      } catch {
+        // Ignore silent auto-reconnect errors
+      }
+    }
+
+    return false;
+  }
+
+  public async connectUsb(): Promise<boolean> {
+    const usb = getUsb();
+    if (!usb) {
+      this.updateState({ lastError: 'USB printing requires Chrome or Edge.' });
+      return false;
+    }
+    try {
+      await this.disconnect();
+      const device = await usb.requestDevice({ filters: [] });
+      await this.openUsbDevice(device);
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.toLowerCase().includes('no device selected') || msg.toLowerCase().includes('cancelled')) {
+        return false;
+      }
+      const friendly =
+        msg.toLowerCase().includes('claim') || msg.toLowerCase().includes('access denied')
+          ? 'Could not access USB printer directly (port busy with OS driver).'
+          : msg;
+      this.updateState({ lastError: friendly });
+      return false;
+    }
+  }
+
+  public async connectBluetooth(): Promise<boolean> {
+    const bt = getBluetooth();
+    if (!bt) {
+      this.updateState({ lastError: 'Bluetooth printing requires Chrome or Edge.' });
+      return false;
+    }
+    try {
+      await this.disconnect();
+      const device = await bt.requestDevice({
+        acceptAllDevices: true,
+        optionalServices: BLE_THERMAL_PRINTER_SERVICES,
+      });
+
+      if (!device.gatt) {
+        throw new Error('Selected Bluetooth device does not support direct printing.');
+      }
+
+      const server = await device.gatt.connect();
+      const services = await server.getPrimaryServices();
+
+      let writableChar: WebBluetoothCharacteristic | null = null;
+      for (const service of services) {
+        try {
+          const chars = await service.getCharacteristics();
+          const candidate =
+            chars.find((c) => c.properties.writeWithoutResponse) ||
+            chars.find((c) => c.properties.write);
+          if (candidate) {
+            writableChar = candidate;
+            break;
+          }
+        } catch {
+          // Skip unreadable services
+        }
+      }
+
+      if (!writableChar) {
+        server.disconnect();
+        throw new Error('No printable Bluetooth channel found on this device.');
+      }
+
+      device.addEventListener('gattserverdisconnected', () => {
+        if (this.bleDevice === device) {
+          this.bleDevice = null;
+          this.bleWriteChar = null;
+          this.updateState({
+            connected: false,
+            transport: null,
+            deviceName: null,
+            lastError: 'Bluetooth printer disconnected',
+          });
+        }
+      });
+
+      this.bleDevice = device;
+      this.bleWriteChar = writableChar;
+
+      this.updateState({
+        connected: true,
+        transport: 'bluetooth',
+        deviceName: device.name || 'Bluetooth Thermal Printer',
+        lastError: null,
+      });
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.toLowerCase().includes('cancelled') || msg.toLowerCase().includes('no device')) {
+        return false;
+      }
+      this.updateState({ lastError: msg });
+      return false;
+    }
+  }
+
+  public async connectSerial(baudRate = 9600): Promise<boolean> {
+    const serial = getSerial();
+    if (!serial) {
+      this.updateState({ lastError: 'Serial printing requires Chrome or Edge on desktop.' });
+      return false;
+    }
+    try {
+      await this.disconnect();
+      const port = await serial.requestPort();
+      await this.openSerialPort(port, baudRate);
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.toLowerCase().includes('no port selected') || msg.toLowerCase().includes('cancelled')) {
+        return false;
+      }
+      this.updateState({ lastError: msg });
+      return false;
+    }
+  }
+
+  public async disconnect(): Promise<void> {
+    if (this.usbDevice) {
+      try {
+        await this.usbDevice.releaseInterface(this.usbInterfaceNumber);
+      } catch {
+        // ignore
+      }
+      try {
+        await this.usbDevice.close();
+      } catch {
+        // ignore
+      }
+      this.usbDevice = null;
+    }
+
+    if (this.bleDevice) {
+      try {
+        if (this.bleDevice.gatt?.connected) {
+          this.bleDevice.gatt.disconnect();
+        }
+      } catch {
+        // ignore
+      }
+      this.bleDevice = null;
+      this.bleWriteChar = null;
+    }
+
+    if (this.serialPort) {
+      try {
+        if (this.serialOpened) {
+          await this.serialPort.close();
+        }
+      } catch {
+        // ignore
+      }
+      this.serialPort = null;
+      this.serialOpened = false;
+    }
+
+    this.updateState({
+      connected: false,
+      transport: null,
+      deviceName: null,
+      lastError: null,
+    });
+  }
+
+  private async writeRawBytes(bytes: Uint8Array): Promise<void> {
+    if (this.state.transport === 'usb' && this.usbDevice) {
+      const chunkSize = 1024;
+      for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+        const chunk = bytes.slice(offset, offset + chunkSize);
+        await this.usbDevice.transferOut(this.usbOutEndpoint, chunk);
+      }
+      return;
+    }
+
+    if (this.state.transport === 'bluetooth' && this.bleWriteChar) {
+      // BLE GATT safe chunk size (20 bytes works universally across all BLE printers)
+      const chunkSize = 20;
+      for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+        const chunk = bytes.slice(offset, offset + chunkSize);
+        if (
+          this.bleWriteChar.properties.writeWithoutResponse &&
+          this.bleWriteChar.writeValueWithoutResponse
+        ) {
+          await this.bleWriteChar.writeValueWithoutResponse(chunk);
+        } else {
+          await this.bleWriteChar.writeValue(chunk);
+        }
+      }
+      return;
+    }
+
+    if (this.state.transport === 'serial' && this.serialPort) {
+      if (!this.serialPort.writable) {
+        await this.serialPort.open({ baudRate: this.serialBaudRate });
+        this.serialOpened = true;
+      }
+      const writer = this.serialPort.writable!.getWriter();
+      try {
+        await writer.write(bytes);
+      } finally {
+        writer.releaseLock();
+      }
+      return;
+    }
+
+    throw new Error('No thermal printer connected.');
+  }
+
+  public async printJobs(
+    jobs: StructuredPrintJobData[],
+    options: DirectPrintOptions
+  ): Promise<{ printed: boolean; error?: string }> {
+    if (!this.state.connected || jobs.length === 0) {
+      return { printed: false };
+    }
+
+    const task = async () => {
+      for (const job of jobs) {
+        const bytes = buildEscPosBytes(job, options.paperWidth, {
+          cut: options.cut,
+          buzzer: options.buzzer,
+          kickDrawer: options.kickDrawer,
+        });
+        await this.writeRawBytes(bytes);
+      }
+    };
+
+    try {
+      const chained = this.writeQueue.then(task);
+      this.writeQueue = chained.catch(() => undefined);
+      await chained;
+      this.updateState({ lastError: null });
+      return { printed: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Printer write failed';
+      this.updateState({ lastError: msg });
+      return { printed: false, error: msg };
+    }
+  }
+}
+
+export const directPrinter = new DirectThermalPrinterManager();

@@ -1,0 +1,630 @@
+import React, { useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  ChefHat,
+  Clock,
+  Minus,
+  Plus,
+  ShoppingBag,
+  SlidersHorizontal,
+  Sparkles,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import type { MenuItem } from '../data/seed';
+import {
+  calculateOrderBill,
+  formatPaiseInr,
+  type LineItemInput,
+  type Station,
+} from '../lib/pricing-tax-engine';
+import { usePosStore } from '../store/posStore';
+import { ModifierModal } from '../components/ModifierModal';
+
+interface GuestCartLine extends LineItemInput {
+  cartKey: string;
+}
+
+const PROGRESS_STEPS = [
+  { key: 'payment_pending', label: 'Pay at Counter' },
+  { key: 'paid', label: 'Sent to Kitchen' },
+  { key: 'accepted', label: 'Accepted' },
+  { key: 'ready', label: 'Ready' },
+] as const;
+
+function getStepIndex(status: string): number {
+  switch (status) {
+    case 'payment_pending':
+      return 0;
+    case 'paid':
+      return 1;
+    case 'accepted':
+    case 'preparing':
+      return 2;
+    case 'ready':
+    case 'served':
+      return 3;
+    default:
+      return 0;
+  }
+}
+
+export const GuestPage: React.FC = () => {
+  const [searchParams] = useSearchParams();
+  const { state, isOnline, createGuestOrder, getDerivedOrder } = usePosStore();
+
+  const rawTable = parseInt(searchParams.get('table') || '3', 10);
+  const tableNumber = Number.isFinite(rawTable) && rawTable >= 1 && rawTable <= 8 ? rawTable : 3;
+
+  const [stationFilter, setStationFilter] = useState<'all' | Station>('all');
+  const [cart, setCart] = useState<GuestCartLine[]>([]);
+  const [customizingItem, setCustomizingItem] = useState<MenuItem | null>(null);
+  const [bagOpen, setBagOpen] = useState(false);
+  const [orderNote, setOrderNote] = useState('');
+  const [justPlacedOrderNumber, setJustPlacedOrderNumber] = useState<string | null>(null);
+
+  const tableOrders = useMemo(
+    () =>
+      state.orders
+        .filter(
+          (o) =>
+            o.source === 'guest' &&
+            o.tableNumber === tableNumber &&
+            o.baseStatus !== 'cancelled'
+        )
+        .slice(0, 3),
+    [state.orders, tableNumber]
+  );
+
+  const filteredMenu = useMemo(
+    () =>
+      state.menu.filter(
+        (item) => stationFilter === 'all' || item.station === stationFilter
+      ),
+    [state.menu, stationFilter]
+  );
+
+  const itemCountInCart = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const l of cart) {
+      map.set(l.menuItemId, (map.get(l.menuItemId) || 0) + l.quantity);
+    }
+    return map;
+  }, [cart]);
+
+  const addToCart = (
+    item: MenuItem,
+    quantity = 1,
+    modifiers?: Array<{ name: string; pricePaise: number }>,
+    specialInstructions?: string
+  ) => {
+    const modSig = (modifiers || [])
+      .map((m) => `${m.name}:${m.pricePaise}`)
+      .sort()
+      .join('|');
+    const cartKey = `${item.id}__${modSig}__${(specialInstructions || '').trim()}`;
+    setCart((prev) => {
+      const existing = prev.find((l) => l.cartKey === cartKey);
+      if (existing) {
+        return prev.map((l) =>
+          l.cartKey === cartKey ? { ...l, quantity: l.quantity + quantity } : l
+        );
+      }
+      return [
+        ...prev,
+        {
+          cartKey,
+          menuItemId: item.id,
+          name: item.name,
+          quantity,
+          unitPricePaise: item.pricePaise,
+          station: item.station,
+          modifiers: modifiers && modifiers.length > 0 ? modifiers : undefined,
+          specialInstructions,
+        },
+      ];
+    });
+  };
+
+  const updateQty = (cartKey: string, delta: number) => {
+    setCart((prev) =>
+      prev
+        .map((l) => (l.cartKey === cartKey ? { ...l, quantity: l.quantity + delta } : l))
+        .filter((l) => l.quantity > 0)
+    );
+  };
+
+  const adjustMenuItemQtyInline = (item: MenuItem, delta: 1 | -1) => {
+    const baseKey = `${item.id}____`;
+    setCart((prev) => {
+      const baseLine = prev.find((l) => l.cartKey === baseKey);
+      if (baseLine) {
+        return prev
+          .map((l) =>
+            l.cartKey === baseKey ? { ...l, quantity: l.quantity + delta } : l
+          )
+          .filter((l) => l.quantity > 0);
+      }
+      for (let i = prev.length - 1; i >= 0; i--) {
+        if (prev[i].menuItemId === item.id) {
+          const targetKey = prev[i].cartKey;
+          return prev
+            .map((l) =>
+              l.cartKey === targetKey ? { ...l, quantity: l.quantity + delta } : l
+            )
+            .filter((l) => l.quantity > 0);
+        }
+      }
+      if (delta > 0) {
+        return [
+          ...prev,
+          {
+            cartKey: baseKey,
+            menuItemId: item.id,
+            name: item.name,
+            quantity: 1,
+            unitPricePaise: item.pricePaise,
+            station: item.station,
+          },
+        ];
+      }
+      return prev;
+    });
+  };
+
+  const bill = useMemo(
+    () => calculateOrderBill(cart, state.pricing),
+    [cart, state.pricing]
+  );
+  const totalQty = cart.reduce((s, l) => s + l.quantity, 0);
+
+  const handlePlaceOrder = () => {
+    if (cart.length === 0) return;
+    const order = createGuestOrder({
+      tableNumber,
+      items: cart.map(({ cartKey: _k, ...rest }) => rest),
+      specialInstructions: orderNote,
+    });
+    setCart([]);
+    setOrderNote('');
+    setBagOpen(false);
+    setJustPlacedOrderNumber(order.orderNumber);
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F7F6F3] pb-28">
+      {/* Guest Header */}
+      <header className="sticky top-0 z-20 border-b border-stone-200 bg-white/95 backdrop-blur-md">
+        <div className="mx-auto flex max-w-2xl items-center justify-between gap-3 px-4 py-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h1 className="truncate text-base font-extrabold tracking-tight text-zinc-900">
+                {state.restaurant.name}
+              </h1>
+              <span className="shrink-0 rounded-full border border-orange-200 bg-orange-50 px-2 py-0.5 text-[10px] font-bold text-[#C2410C]">
+                Demo build
+              </span>
+              {!isOnline && (
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-zinc-900 px-2 py-0.5 text-[10px] font-semibold text-white">
+                  <WifiOff className="h-3 w-3" />
+                  Offline
+                </span>
+              )}
+            </div>
+            <p className="mt-0.5 text-xs text-stone-500">
+              Self-Order Menu · GST {state.pricing.foodGstPercent}% extra
+            </p>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="rounded-xl bg-[#C2410C] px-3 py-1.5 text-xs font-extrabold text-white shadow-xs">
+              Table {tableNumber}
+            </span>
+            <Link
+              to="/"
+              title="Back to Staff POS"
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-stone-200 px-2 text-xs font-semibold text-stone-600 hover:bg-stone-100"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              POS
+            </Link>
+          </div>
+        </div>
+      </header>
+
+      <div className="mx-auto max-w-2xl px-4 pt-4">
+        {/* Confirmation Toast Banner */}
+        {justPlacedOrderNumber && (
+          <div className="mb-4 flex items-start justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 shadow-xs">
+            <div className="flex items-start gap-2.5">
+              <Sparkles className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+              <div>
+                <p className="text-sm font-bold text-amber-950">
+                  Order {justPlacedOrderNumber} sent to counter!
+                </p>
+                <p className="mt-0.5 text-xs text-amber-800">
+                  Status is <strong>Pending Payment</strong>. Once staff tap Paid on POS, your order
+                  will fire directly to the kitchen.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setJustPlacedOrderNumber(null)}
+              className="text-amber-700 hover:text-amber-950"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Live Guest Order Tracker(s) */}
+        {tableOrders.length > 0 && (
+          <div className="mb-5 space-y-3">
+            <p className="text-xs font-bold tracking-wider text-stone-500 uppercase">
+              Your Table {tableNumber} Orders (Live Status)
+            </p>
+            {tableOrders.map((order) => {
+              const derived = getDerivedOrder(order);
+              const stepIdx = getStepIndex(derived.orderStatus);
+              return (
+                <div
+                  key={order.id}
+                  className="rounded-2xl border border-stone-200 bg-white p-4 shadow-2xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-bold text-zinc-900">
+                        {order.orderNumber}
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                          derived.orderStatus === 'payment_pending'
+                            ? 'bg-amber-100 text-amber-900'
+                            : derived.orderStatus === 'served'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-orange-100 text-[#C2410C]'
+                        }`}
+                      >
+                        {derived.orderStatus === 'payment_pending' ? (
+                          <>
+                            <Clock className="h-3 w-3" /> Pending Payment
+                          </>
+                        ) : derived.orderStatus === 'served' ? (
+                          <>
+                            <CheckCircle2 className="h-3 w-3" /> Served
+                          </>
+                        ) : (
+                          <>
+                            <ChefHat className="h-3 w-3" />{' '}
+                            {derived.orderStatus === 'paid'
+                              ? 'Sent to Kitchen'
+                              : derived.orderStatus.charAt(0).toUpperCase() +
+                                derived.orderStatus.slice(1)}
+                          </>
+                        )}
+                      </span>
+                    </div>
+                    <span className="text-sm font-bold text-zinc-900 tabular-nums">
+                      {formatPaiseInr(order.totalGrossPaise)}
+                    </span>
+                  </div>
+
+                  <p className="mt-1.5 text-xs text-stone-500">
+                    {order.items.map((i) => `${i.quantity}x ${i.name}`).join(' · ')}
+                  </p>
+
+                  {/* 4-step visual progress bar */}
+                  <div className="mt-3 grid grid-cols-4 gap-1.5">
+                    {PROGRESS_STEPS.map((st, idx) => {
+                      const done = idx <= stepIdx;
+                      return (
+                        <div key={st.key} className="space-y-1">
+                          <div
+                            className={`h-1.5 rounded-full transition-colors ${
+                              done ? 'bg-[#C2410C]' : 'bg-stone-200'
+                            }`}
+                          />
+                          <p
+                            className={`truncate text-[10px] font-semibold ${
+                              done ? 'text-zinc-800' : 'text-stone-400'
+                            }`}
+                          >
+                            {st.label}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Station Filter Pills */}
+        <div className="mb-4 flex items-center gap-1.5 overflow-x-auto pb-1">
+          {(
+            [
+              { id: 'all', label: 'All Menu' },
+              { id: 'food', label: 'Food' },
+              { id: 'beverage', label: 'Beverage' },
+              { id: 'dessert', label: 'Dessert' },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setStationFilter(tab.id)}
+              className={`min-h-[40px] shrink-0 rounded-xl px-4 text-sm font-semibold transition ${
+                stationFilter === tab.id
+                  ? 'bg-zinc-900 text-white'
+                  : 'border border-stone-200 bg-white text-stone-600'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Menu List */}
+        <div className="space-y-3">
+          {filteredMenu.map((item) => {
+            const qty = itemCountInCart.get(item.id) || 0;
+            const hasMods = Boolean(item.modifiers && item.modifiers.length > 0);
+            return (
+              <div
+                key={item.id}
+                onClick={() => {
+                  if (hasMods) setCustomizingItem(item);
+                  else addToCart(item, 1);
+                }}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    if (hasMods) setCustomizingItem(item);
+                    else addToCart(item, 1);
+                  }
+                }}
+                className={`flex cursor-pointer items-center justify-between gap-4 rounded-2xl border bg-white p-4 transition active:scale-[0.99] ${
+                  qty > 0 ? 'border-[#C2410C] ring-1 ring-[#C2410C]/15' : 'border-stone-200'
+                }`}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="mb-1 flex items-center gap-2">
+                    <span
+                      className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded-xs border ${
+                        item.isVeg ? 'border-emerald-600' : 'border-red-600'
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          item.isVeg ? 'bg-emerald-600' : 'bg-red-600'
+                        }`}
+                      />
+                    </span>
+                    <span className="text-[11px] font-semibold tracking-wider text-stone-400 uppercase">
+                      {item.station}
+                    </span>
+                    {item.popular && (
+                      <span className="rounded-md bg-orange-50 px-1.5 py-0.5 text-[10px] font-bold text-[#C2410C]">
+                        Popular
+                      </span>
+                    )}
+                  </div>
+                  <h3 className="text-[15px] font-bold text-zinc-900">{item.name}</h3>
+                  <p className="mt-0.5 text-xs leading-relaxed text-stone-500">
+                    {item.description}
+                  </p>
+                  <div className="mt-2 flex items-center gap-2">
+                    <span className="text-sm font-extrabold text-zinc-900 tabular-nums">
+                      {formatPaiseInr(item.pricePaise, true)}
+                    </span>
+                    {hasMods && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-stone-500">
+                        <SlidersHorizontal className="h-3 w-3" />
+                        Customizable
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {qty > 0 ? (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="inline-flex h-10 shrink-0 items-center rounded-xl bg-[#C2410C] p-0.5 text-white shadow-xs"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => adjustMenuItemQtyInline(item, -1)}
+                      className="flex h-9 w-9 items-center justify-center rounded-lg hover:bg-white/15"
+                      aria-label={`Decrease quantity of ${item.name}`}
+                    >
+                      <Minus className="h-4 w-4 stroke-[2.5]" />
+                    </button>
+                    <span className="min-w-[26px] text-center text-sm font-extrabold tabular-nums">
+                      {qty}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => adjustMenuItemQtyInline(item, 1)}
+                      className="flex h-9 w-9 items-center justify-center rounded-lg hover:bg-white/15"
+                      aria-label={`Increase quantity of ${item.name}`}
+                    >
+                      <Plus className="h-4 w-4 stroke-[2.5]" />
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (hasMods) setCustomizingItem(item);
+                      else adjustMenuItemQtyInline(item, 1);
+                    }}
+                    className="flex min-h-[42px] min-w-[78px] shrink-0 items-center justify-center gap-1 rounded-xl border border-[#C2410C]/40 bg-orange-50 px-3 text-sm font-bold text-[#C2410C] transition hover:bg-[#C2410C] hover:text-white"
+                  >
+                    Add +
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Sticky Bottom Bag CTA */}
+      {totalQty > 0 && (
+        <div className="fixed inset-x-0 bottom-0 z-20 border-t border-stone-200 bg-white/95 p-3 backdrop-blur-md">
+          <div className="mx-auto max-w-2xl">
+            <button
+              type="button"
+              onClick={() => setBagOpen(true)}
+              className="flex min-h-[52px] w-full items-center justify-between rounded-2xl bg-[#C2410C] px-5 text-white shadow-lg transition hover:bg-[#9A3412] active:scale-[0.99]"
+            >
+              <div className="flex items-center gap-2.5">
+                <ShoppingBag className="h-5 w-5" />
+                <span className="text-sm font-bold">
+                  {totalQty} {totalQty === 1 ? 'item' : 'items'} · Table {tableNumber}
+                </span>
+              </div>
+              <span className="text-base font-extrabold tabular-nums">
+                Review Order · {formatPaiseInr(bill.totalGrossPaise)}
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Modifier Modal */}
+      {customizingItem && (
+        <ModifierModal
+          item={customizingItem}
+          onClose={() => setCustomizingItem(null)}
+          onConfirm={({ item, quantity, modifiers, specialInstructions }) => {
+            addToCart(item, quantity, modifiers, specialInstructions);
+            setCustomizingItem(null);
+          }}
+        />
+      )}
+
+      {/* Review & Place Order Modal */}
+      {bagOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-zinc-950/50 backdrop-blur-xs sm:items-center sm:p-4"
+          onClick={() => setBagOpen(false)}
+        >
+          <div
+            className="flex max-h-[88vh] w-full max-w-md flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:rounded-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-stone-200 px-5 py-4">
+              <div>
+                <h2 className="text-base font-bold text-zinc-900">
+                  Table {tableNumber} Order Summary
+                </h2>
+                <p className="text-xs text-stone-500">
+                  Order goes to POS as &ldquo;Pending Payment&rdquo;
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBagOpen(false)}
+                className="flex h-9 w-9 items-center justify-center rounded-xl text-stone-500 hover:bg-stone-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="thin-scroll flex-1 space-y-2.5 overflow-y-auto px-5 py-4">
+              {bill.lineItems.map((line, idx) => {
+                const c = cart[idx];
+                return (
+                  <div
+                    key={c.cartKey}
+                    className="flex items-center justify-between gap-3 rounded-xl border border-stone-100 bg-stone-50 p-3"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-bold text-zinc-900">{line.name}</p>
+                      {line.modifiers && line.modifiers.length > 0 && (
+                        <p className="text-xs text-stone-500">
+                          + {line.modifiers.map((m) => m.name).join(', ')}
+                        </p>
+                      )}
+                      <p className="mt-0.5 text-xs font-semibold text-zinc-700 tabular-nums">
+                        {formatPaiseInr(line.lineSubtotalPaise)}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1 rounded-lg border border-stone-200 bg-white p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => updateQty(c.cartKey, -1)}
+                        className="flex h-8 w-8 items-center justify-center rounded-md text-stone-700 hover:bg-stone-100"
+                      >
+                        <Minus className="h-3.5 w-3.5" />
+                      </button>
+                      <span className="w-6 text-center text-sm font-bold tabular-nums">
+                        {line.quantity}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => updateQty(c.cartKey, 1)}
+                        className="flex h-8 w-8 items-center justify-center rounded-md text-stone-700 hover:bg-stone-100"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+
+              <input
+                type="text"
+                value={orderNote}
+                onChange={(e) => setOrderNote(e.target.value)}
+                placeholder="Any allergies or special request? (optional)"
+                maxLength={80}
+                className="h-11 w-full rounded-xl border border-stone-200 px-3.5 text-sm outline-none focus:border-[#C2410C]"
+              />
+
+              <div className="space-y-1 rounded-xl bg-stone-50 p-3 text-xs text-stone-600 tabular-nums">
+                <div className="flex justify-between">
+                  <span>Subtotal</span>
+                  <span>{formatPaiseInr(bill.subtotalPaise)}</span>
+                </div>
+                {bill.serviceChargePaise > 0 && (
+                  <div className="flex justify-between">
+                    <span>Service Charge ({state.pricing.serviceChargePercent}%)</span>
+                    <span>{formatPaiseInr(bill.serviceChargePaise)}</span>
+                  </div>
+                )}
+                <div className="flex justify-between">
+                  <span>GST ({state.pricing.foodGstPercent}%)</span>
+                  <span>{formatPaiseInr(bill.totalGstPaise)}</span>
+                </div>
+                <div className="flex justify-between border-t border-stone-200 pt-2 text-base font-extrabold text-zinc-900">
+                  <span>Payable at Counter</span>
+                  <span>{formatPaiseInr(bill.totalGrossPaise)}</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="border-t border-stone-200 p-4">
+              <button
+                type="button"
+                onClick={handlePlaceOrder}
+                className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-[#C2410C] px-5 text-base font-bold text-white shadow-sm transition hover:bg-[#9A3412]"
+              >
+                Place Order · {formatPaiseInr(bill.totalGrossPaise)}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

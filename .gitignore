@@ -1,0 +1,18 @@
+# Dependencies & build
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Environment files & secrets
+.env
+.env.*
+!.env.example
+
+# Platform & OS
+.vercel/
+.DS_Store
+*.log
+
+# Reference scratch directory (not part of production repo)
+reference-logic/

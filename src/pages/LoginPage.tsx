@@ -147,10 +147,6 @@ export const LoginPage: React.FC = () => {
             {submitting ? 'Signing in...' : 'Sign In to POS'}
           </button>
         </form>
-
-        <p className="mt-5 text-center text-[11px] text-stone-400">
-          Use the same email &amp; password as your main account. Each restaurant workspace is completely isolated.
-        </p>
       </div>
     </div>
   );

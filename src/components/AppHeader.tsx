@@ -10,30 +10,59 @@ import {
   LogOut,
   Pencil,
   Printer,
+  RotateCcw,
   Settings,
   ShoppingBag,
   Smartphone,
+  Sparkles,
   WifiOff,
 } from 'lucide-react';
 import { usePosStore } from '../store/posStore';
 import { useAuth } from '../store/authStore';
 
 export const AppHeader: React.FC = () => {
-  const { user, signOut } = useAuth();
+  const {
+    user,
+    organizations,
+    activeOrg,
+    activeOutlet,
+    isDemoEngine,
+    selectOutlet,
+    signOut,
+  } = useAuth();
   const {
     ownerId,
+    outletId,
     state,
     isOnline,
     cloudStatus,
     cloudError,
     hardwarePrinter,
     updateRestaurantName,
+    resetDemoData,
+    demoResetting,
   } = usePosStore();
   const location = useLocation();
 
   const [editingName, setEditingName] = useState(false);
   const [draftName, setDraftName] = useState(state.restaurant.name);
+  const [confirmReset, setConfirmReset] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!confirmReset) return;
+    const timer = window.setTimeout(() => setConfirmReset(false), 4000);
+    return () => window.clearTimeout(timer);
+  }, [confirmReset]);
+
+  const handleHeaderDemoReset = async () => {
+    if (!confirmReset) {
+      setConfirmReset(true);
+      return;
+    }
+    setConfirmReset(false);
+    await resetDemoData();
+  };
 
   useEffect(() => {
     setDraftName(state.restaurant.name);
@@ -66,6 +95,17 @@ export const AppHeader: React.FC = () => {
 
   const defaultGuestTable = state.tables[0];
   const guestTableNum = defaultGuestTable?.number ?? 1;
+  const guestQuery = outletId
+    ? `outlet=${encodeURIComponent(outletId)}`
+    : `r=${encodeURIComponent(ownerId)}`;
+
+  const allOutletOptions = organizations.flatMap((org) =>
+    org.outlets.map((outlet) => ({
+      orgId: org.id,
+      orgName: org.name,
+      outlet,
+    }))
+  );
 
   const navItems = [
     {
@@ -83,7 +123,7 @@ export const AppHeader: React.FC = () => {
       badgeColor: 'bg-[#C2410C] text-white',
     },
     {
-      to: `/guest?r=${encodeURIComponent(ownerId)}&table=${guestTableNum}`,
+      to: `/guest?${guestQuery}&table=${guestTableNum}`,
       label: defaultGuestTable ? `Guest T${guestTableNum}` : 'Guest QR',
       icon: Smartphone,
       matchPrefix: '/guest',
@@ -153,6 +193,16 @@ export const AppHeader: React.FC = () => {
                 </button>
               )}
 
+              {isDemoEngine && (
+                <span
+                  title="Qubill Demo Engine — isolated demo organization (no customer data)"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-bold tracking-wide text-indigo-700"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  Demo Mode
+                </span>
+              )}
+
               {!isOnline ? (
                 <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-zinc-900 px-2 py-0.5 text-[11px] font-medium text-white">
                   <WifiOff className="h-3 w-3" />
@@ -178,6 +228,7 @@ export const AppHeader: React.FC = () => {
             </div>
 
             <p className="hidden truncate pl-1 text-[11px] text-stone-500 sm:block">
+              {activeOutlet?.code ? `${activeOutlet.code} · ` : ''}
               {state.restaurant.gstin ? `GSTIN ${state.restaurant.gstin} · ` : ''}
               GST {state.pricing.foodGstPercent}%
               {state.pricing.serviceChargeEnabled && state.pricing.serviceChargePercent > 0
@@ -230,8 +281,51 @@ export const AppHeader: React.FC = () => {
           </a>
         </nav>
 
-        {/* Right: Direct Printer Status + Signed-in Account / Sign Out */}
+        {/* Right: Demo Reset + Outlet Switcher + Direct Printer Status + Signed-in Account / Sign Out */}
         <div className="order-2 flex items-center gap-2 sm:order-3">
+          {isDemoEngine && (
+            <button
+              type="button"
+              disabled={demoResetting}
+              onClick={() => void handleHeaderDemoReset()}
+              title="Reset and seed sample demo menu, tables, stock & orders for this outlet"
+              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                confirmReset
+                  ? 'border-indigo-500 bg-indigo-600 text-white hover:bg-indigo-700'
+                  : 'border-indigo-200 bg-indigo-50/70 text-indigo-700 hover:border-indigo-300 hover:bg-indigo-100/80'
+              }`}
+            >
+              <RotateCcw className={`h-3.5 w-3.5 ${demoResetting ? 'animate-spin' : ''}`} />
+              <span className="hidden md:inline">
+                {demoResetting
+                  ? 'Seeding...'
+                  : confirmReset
+                  ? 'Confirm Reset?'
+                  : 'Reset Demo'}
+              </span>
+            </button>
+          )}
+          {allOutletOptions.length > 1 && activeOrg && activeOutlet && (
+            <select
+              aria-label="Active outlet"
+              value={`${activeOrg.id}::${activeOutlet.id}`}
+              onChange={(e) => {
+                const [nextOrgId, nextOutletId] = e.target.value.split('::');
+                if (nextOrgId && nextOutletId) {
+                  selectOutlet(nextOrgId, nextOutletId);
+                }
+              }}
+              className="h-9 max-w-[180px] rounded-xl border border-stone-200 bg-stone-50 px-2.5 text-xs font-semibold text-zinc-800 outline-none transition hover:border-stone-300 focus:border-[#C2410C]"
+            >
+              {allOutletOptions.map(({ orgId, orgName, outlet }) => (
+                <option key={outlet.id} value={`${orgId}::${outlet.id}`}>
+                  {outlet.code ? `${outlet.code} · ` : ''}
+                  {outlet.name}
+                  {organizations.length > 1 ? ` (${orgName})` : ''}
+                </option>
+              ))}
+            </select>
+          )}
           {hardwarePrinter.connected && (
             <Link
               to="/admin"

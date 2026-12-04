@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { AlertCircle, CheckCircle2, Eye, EyeOff, Lock, Mail, UtensilsCrossed } from 'lucide-react';
 import { useAuth } from '../store/authStore';
+import { QUBILL_SIGNUP_URL } from '../lib/qubillApi';
 
 export const LoginPage: React.FC = () => {
   const { signIn, sendPasswordReset } = useAuth();
@@ -147,6 +148,16 @@ export const LoginPage: React.FC = () => {
             {submitting ? 'Signing in...' : 'Sign In to POS'}
           </button>
         </form>
+
+        <div className="mt-5 border-t border-stone-100 pt-4 text-center text-xs text-stone-500">
+          Don&apos;t have a Qubill account yet?{' '}
+          <a
+            href={QUBILL_SIGNUP_URL}
+            className="font-bold text-[#C2410C] hover:underline"
+          >
+            Create Account
+          </a>
+        </div>
       </div>
     </div>
   );

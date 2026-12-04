@@ -35,6 +35,7 @@ import {
 import type { LocalKotTicket } from '../lib/kot-router';
 import { buildKotPrintJob, buildReceiptPrintJob } from '../lib/printJobBuilders';
 import { usePosStore, type PosBillLineInput } from '../store/posStore';
+import { useAuth } from '../store/authStore';
 import { ModifierModal } from '../components/ModifierModal';
 import { ThermalPrintModal } from '../components/ThermalPrintModal';
 
@@ -71,6 +72,7 @@ function hydrateCartFromOrder(order: OrderRecord): CartLine[] {
 }
 
 export const PosPage: React.FC = () => {
+  const { canBill } = useAuth();
   const {
     state,
     hardwarePrinter,
@@ -369,7 +371,7 @@ export const PosPage: React.FC = () => {
 
   // Save Bill -> saves/updates the single open bill for this table/takeaway & prints KOT(s) immediately
   const handleSaveBill = async () => {
-    if (cart.length === 0) return;
+    if (!canBill || cart.length === 0) return;
 
     const { newKots } = saveOpenBill({
       slotKey: activeSlotKey,
@@ -405,7 +407,7 @@ export const PosPage: React.FC = () => {
 
   // Complete Order -> does NOT print KOT; consolidates & prints GST Bill immediately and closes table/takeaway
   const handleCompleteOrder = async () => {
-    if (cart.length === 0) return;
+    if (!canBill || cart.length === 0) return;
     if (activeDiscount && !discountReason.trim()) {
       setDiscountError('Please enter a discount reason.');
       return;
@@ -450,6 +452,7 @@ export const PosPage: React.FC = () => {
   };
 
   const handleSettleGuestOrder = async (order: OrderRecord, mode: PaymentMode) => {
+    if (!canBill) return;
     const result = markGuestOrderPaid({
       orderId: order.id,
       paymentMode: mode,
@@ -916,9 +919,13 @@ export const PosPage: React.FC = () => {
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
-            disabled={cart.length === 0 || (Boolean(activeOpenOrder) && unsentItemCount === 0)}
+            disabled={!canBill || cart.length === 0 || (Boolean(activeOpenOrder) && unsentItemCount === 0)}
             onClick={handleSaveBill}
-            title="Save open bill for this table/takeaway and print KOT for kitchen"
+            title={
+              canBill
+                ? 'Save open bill for this table/takeaway and print KOT for kitchen'
+                : 'Billing is paused — renew your Qubill license to continue'
+            }
             className="flex min-h-[52px] flex-col items-center justify-center rounded-xl border-2 border-zinc-900 bg-zinc-900 px-3 py-1.5 text-white shadow-xs transition hover:bg-zinc-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:border-stone-200 disabled:bg-stone-100 disabled:text-stone-400"
           >
             <span className="inline-flex items-center gap-1.5 text-sm font-bold">
@@ -945,9 +952,13 @@ export const PosPage: React.FC = () => {
 
           <button
             type="button"
-            disabled={cart.length === 0}
+            disabled={!canBill || cart.length === 0}
             onClick={handleCompleteOrder}
-            title="Close single consolidated bill and print GST receipt directly without printing KOT"
+            title={
+              canBill
+                ? 'Close single consolidated bill and print GST receipt directly without printing KOT'
+                : 'Billing is paused — renew your Qubill license to continue'
+            }
             className="flex min-h-[52px] flex-col items-center justify-center rounded-xl bg-[#C2410C] px-3 py-1.5 text-white shadow-sm transition hover:bg-[#9A3412] active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-stone-300 disabled:text-stone-500"
           >
             <span className="inline-flex items-center gap-1.5 text-sm font-bold">

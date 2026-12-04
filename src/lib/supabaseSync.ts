@@ -1,4 +1,4 @@
-import { supabase } from './supabaseClient';
+import { isSupabaseProxied, supabase } from './supabaseClient';
 import {
   DEFAULT_PRINTER_SETTINGS,
   DEFAULT_RESTAURANT,
@@ -20,10 +20,31 @@ import {
 import { getLocalDateStamp, type LocalKotTicket } from './kot-router';
 import type { KotStatus } from './kot-state-derivation';
 
-function toOrderRow(ownerId: string, o: OrderRecord) {
+export interface TenantScope {
+  ownerId: string;
+  organizationId?: string | null;
+  outletId?: string | null;
+}
+
+function scopeColumns(scope: TenantScope) {
+  return {
+    owner_id: scope.ownerId,
+    ...(scope.organizationId ? { organization_id: scope.organizationId } : {}),
+    ...(scope.outletId ? { outlet_id: scope.outletId } : {}),
+  };
+}
+
+function getScopeFilterColumn(scope: TenantScope): { column: 'outlet_id' | 'owner_id'; value: string } {
+  if (scope.outletId) {
+    return { column: 'outlet_id', value: scope.outletId };
+  }
+  return { column: 'owner_id', value: scope.ownerId };
+}
+
+function toOrderRow(scope: TenantScope, o: OrderRecord) {
   return {
     id: o.id,
-    owner_id: ownerId,
+    ...scopeColumns(scope),
     order_number: o.orderNumber,
     invoice_number: o.invoiceNumber ?? null,
     slot_key: o.slotKey ?? null,
@@ -85,10 +106,10 @@ function fromOrderRow(r: Record<string, unknown>): OrderRecord {
   };
 }
 
-function toKotRow(ownerId: string, k: LocalKotTicket) {
+function toKotRow(scope: TenantScope, k: LocalKotTicket) {
   return {
     id: k.id,
-    owner_id: ownerId,
+    ...scopeColumns(scope),
     order_id: k.orderId,
     order_number: k.orderNumber,
     invoice_number: k.invoiceNumber ?? null,
@@ -128,10 +149,10 @@ function fromKotRow(r: Record<string, unknown>): LocalKotTicket {
   };
 }
 
-function toMenuRow(ownerId: string, item: MenuItem, idx: number) {
+function toMenuRow(scope: TenantScope, item: MenuItem, idx: number) {
   return {
     id: item.id,
-    owner_id: ownerId,
+    ...scopeColumns(scope),
     name: item.name,
     description: item.description,
     price_paise: item.pricePaise,
@@ -159,10 +180,10 @@ function fromMenuRow(r: Record<string, unknown>): MenuItem {
 const STOCK_VAR_CATEGORY = 'stock_variable';
 const STOCK_SPEND_CATEGORY = 'stock_spend';
 
-function toStockVariableRow(ownerId: string, variable: StockVariable) {
+function toStockVariableRow(scope: TenantScope, variable: StockVariable) {
   return {
     id: variable.id,
-    owner_id: ownerId,
+    ...scopeColumns(scope),
     name: variable.name,
     category: STOCK_VAR_CATEGORY,
     quantity: variable.entries.length,
@@ -173,10 +194,10 @@ function toStockVariableRow(ownerId: string, variable: StockVariable) {
   };
 }
 
-function toStockSpendEntryRow(ownerId: string, variableId: string, entry: StockSpendEntry) {
+function toStockSpendEntryRow(scope: TenantScope, variableId: string, entry: StockSpendEntry) {
   return {
     id: entry.id,
-    owner_id: ownerId,
+    ...scopeColumns(scope),
     name: entry.note || '',
     category: STOCK_SPEND_CATEGORY,
     quantity: 1,
@@ -249,10 +270,10 @@ function normalizeTables(raw: unknown): RestaurantTable[] {
   return cleaned.sort((a, b) => a.number - b.number);
 }
 
-function toSettingsRow(ownerId: string, state: PersistedDemoState) {
+function toSettingsRow(scope: TenantScope, state: PersistedDemoState) {
   return {
-    id: ownerId,
-    owner_id: ownerId,
+    id: scope.outletId || scope.ownerId,
+    ...scopeColumns(scope),
     name: state.restaurant.name,
     address: state.restaurant.address,
     gstin: state.restaurant.gstin,
@@ -272,37 +293,38 @@ function toSettingsRow(ownerId: string, state: PersistedDemoState) {
 }
 
 /**
- * Loads the authenticated restaurant owner's isolated POS state from Supabase.
- * Returns null if this restaurant account has not been initialized yet.
+ * Loads the authenticated outlet's (or legacy owner's) isolated POS state from Supabase.
+ * Returns null if this restaurant outlet has not been initialized yet.
  */
 export async function fetchFullStateFromSupabase(
-  ownerId: string
+  scope: TenantScope
 ): Promise<PersistedDemoState | null> {
-  if (!supabase || !ownerId) return null;
+  if (!supabase || !scope.ownerId) return null;
+  const { column, value } = getScopeFilterColumn(scope);
 
   const [settingsRes, menuRes, invRes, ordersRes, kotsRes] = await Promise.all([
-    supabase.from('restaurant_settings').select('*').eq('owner_id', ownerId).maybeSingle(),
+    supabase.from('restaurant_settings').select('*').eq(column, value).maybeSingle(),
     supabase
       .from('menu_items')
       .select('*')
-      .eq('owner_id', ownerId)
+      .eq(column, value)
       .order('sort_order', { ascending: true }),
     supabase
       .from('inventory_items')
       .select('*')
-      .eq('owner_id', ownerId)
+      .eq(column, value)
       .order('updated_at', { ascending: false })
       .limit(1000),
     supabase
       .from('orders')
       .select('*')
-      .eq('owner_id', ownerId)
+      .eq(column, value)
       .order('created_at', { ascending: false })
       .limit(1000),
     supabase
       .from('kots')
       .select('*')
-      .eq('owner_id', ownerId)
+      .eq(column, value)
       .order('created_at', { ascending: true })
       .limit(1000),
   ]);
@@ -311,7 +333,7 @@ export async function fetchFullStateFromSupabase(
     throw new Error(settingsRes.error.message);
   }
   if (!settingsRes.data) {
-    return null; // Brand-new restaurant account — initialize blank settings
+    return null; // Brand-new outlet — initialize blank settings
   }
 
   const s = settingsRes.data as Record<string, unknown>;
@@ -364,175 +386,233 @@ export async function fetchFullStateFromSupabase(
 }
 
 /**
- * Replaces the authenticated owner's dataset in Supabase (scoped strictly to ownerId).
+ * Replaces the active outlet's dataset in Supabase.
  */
 export async function pushFullStateToSupabase(
-  ownerId: string,
+  scope: TenantScope,
   state: PersistedDemoState
 ): Promise<void> {
-  if (!supabase || !ownerId) return;
+  if (!supabase || !scope.ownerId) return;
+  const { column, value } = getScopeFilterColumn(scope);
 
-  await supabase.from('kots').delete().eq('owner_id', ownerId);
-  await supabase.from('orders').delete().eq('owner_id', ownerId);
-  await supabase.from('menu_items').delete().eq('owner_id', ownerId);
-  await supabase.from('inventory_items').delete().eq('owner_id', ownerId);
+  const delKots = await supabase.from('kots').delete().eq(column, value);
+  if (delKots.error) throw new Error(delKots.error.message);
+
+  const delOrders = await supabase.from('orders').delete().eq(column, value);
+  if (delOrders.error) throw new Error(delOrders.error.message);
+
+  const delMenu = await supabase.from('menu_items').delete().eq(column, value);
+  if (delMenu.error) throw new Error(delMenu.error.message);
+
+  const delInv = await supabase.from('inventory_items').delete().eq(column, value);
+  if (delInv.error) throw new Error(delInv.error.message);
 
   const settingsRes = await supabase
     .from('restaurant_settings')
-    .upsert(toSettingsRow(ownerId, state));
+    .upsert(toSettingsRow(scope, state));
   if (settingsRes.error) {
     throw new Error(settingsRes.error.message);
   }
 
   if (state.menu.length > 0) {
-    await supabase
+    const menuRes = await supabase
       .from('menu_items')
-      .upsert(state.menu.map((m, i) => toMenuRow(ownerId, m, i)));
+      .upsert(state.menu.map((m, i) => toMenuRow(scope, m, i)));
+    if (menuRes.error) throw new Error(menuRes.error.message);
   }
   if (state.stockVariables.length > 0) {
     const rows = [
-      ...state.stockVariables.map((v) => toStockVariableRow(ownerId, v)),
+      ...state.stockVariables.map((v) => toStockVariableRow(scope, v)),
       ...state.stockVariables.flatMap((v) =>
-        v.entries.map((entry) => toStockSpendEntryRow(ownerId, v.id, entry))
+        v.entries.map((entry) => toStockSpendEntryRow(scope, v.id, entry))
       ),
     ];
-    await supabase.from('inventory_items').upsert(rows);
+    const invRes = await supabase.from('inventory_items').upsert(rows);
+    if (invRes.error) throw new Error(invRes.error.message);
   }
   if (state.orders.length > 0) {
-    await supabase.from('orders').upsert(state.orders.map((o) => toOrderRow(ownerId, o)));
+    const ordersRes = await supabase
+      .from('orders')
+      .upsert(state.orders.map((o) => toOrderRow(scope, o)));
+    if (ordersRes.error) throw new Error(ordersRes.error.message);
   }
   if (state.kots.length > 0) {
-    await supabase.from('kots').upsert(state.kots.map((k) => toKotRow(ownerId, k)));
+    const kotsRes = await supabase
+      .from('kots')
+      .upsert(state.kots.map((k) => toKotRow(scope, k)));
+    if (kotsRes.error) throw new Error(kotsRes.error.message);
   }
 }
 
 export async function syncSettingsToSupabase(
-  ownerId: string,
+  scope: TenantScope,
   state: PersistedDemoState
 ): Promise<void> {
-  if (!supabase || !ownerId) return;
+  if (!supabase || !scope.ownerId) return;
   const { error } = await supabase
     .from('restaurant_settings')
-    .upsert(toSettingsRow(ownerId, state));
+    .upsert(toSettingsRow(scope, state));
   if (error) throw new Error(error.message);
 }
 
 export async function syncOrderAndKotsToSupabase(
-  ownerId: string,
+  scope: TenantScope,
   state: PersistedDemoState,
   order: OrderRecord,
   kotsToUpsert: LocalKotTicket[] = []
 ): Promise<void> {
-  if (!supabase || !ownerId) return;
-  await supabase.from('restaurant_settings').upsert(toSettingsRow(ownerId, state));
-  await supabase.from('orders').upsert(toOrderRow(ownerId, order));
+  if (!supabase || !scope.ownerId) return;
+  await supabase.from('restaurant_settings').upsert(toSettingsRow(scope, state));
+  await supabase.from('orders').upsert(toOrderRow(scope, order));
   if (kotsToUpsert.length > 0) {
-    await supabase.from('kots').upsert(kotsToUpsert.map((k) => toKotRow(ownerId, k)));
+    await supabase.from('kots').upsert(kotsToUpsert.map((k) => toKotRow(scope, k)));
   }
 }
 
 export async function syncOrdersBatchToSupabase(
-  ownerId: string,
+  scope: TenantScope,
   orders: OrderRecord[]
 ): Promise<void> {
-  if (!supabase || !ownerId || orders.length === 0) return;
-  await supabase.from('orders').upsert(orders.map((o) => toOrderRow(ownerId, o)));
+  if (!supabase || !scope.ownerId || orders.length === 0) return;
+  await supabase.from('orders').upsert(orders.map((o) => toOrderRow(scope, o)));
 }
 
 export async function syncKotToSupabase(
-  ownerId: string,
+  scope: TenantScope,
   kot: LocalKotTicket
 ): Promise<void> {
-  if (!supabase || !ownerId) return;
-  await supabase.from('kots').upsert(toKotRow(ownerId, kot));
+  if (!supabase || !scope.ownerId) return;
+  await supabase.from('kots').upsert(toKotRow(scope, kot));
 }
 
 export async function syncMenuReplaceToSupabase(
-  ownerId: string,
+  scope: TenantScope,
   menu: MenuItem[]
 ): Promise<void> {
-  if (!supabase || !ownerId) return;
-  await supabase.from('menu_items').delete().eq('owner_id', ownerId);
+  if (!supabase || !scope.ownerId) return;
+  const { column, value } = getScopeFilterColumn(scope);
+  await supabase.from('menu_items').delete().eq(column, value);
   if (menu.length > 0) {
-    await supabase.from('menu_items').upsert(menu.map((m, i) => toMenuRow(ownerId, m, i)));
+    await supabase.from('menu_items').upsert(menu.map((m, i) => toMenuRow(scope, m, i)));
   }
 }
 
 export async function syncMenuItemUpsertToSupabase(
-  ownerId: string,
+  scope: TenantScope,
   item: MenuItem,
   sortOrder = 0
 ): Promise<void> {
-  if (!supabase || !ownerId) return;
-  await supabase.from('menu_items').upsert(toMenuRow(ownerId, item, sortOrder));
+  if (!supabase || !scope.ownerId) return;
+  await supabase.from('menu_items').upsert(toMenuRow(scope, item, sortOrder));
 }
 
 export async function syncMenuItemDeleteToSupabase(
-  ownerId: string,
+  scope: TenantScope,
   menuItemId: string
 ): Promise<void> {
-  if (!supabase || !ownerId) return;
-  await supabase.from('menu_items').delete().eq('owner_id', ownerId).eq('id', menuItemId);
+  if (!supabase || !scope.ownerId) return;
+  const { column, value } = getScopeFilterColumn(scope);
+  await supabase.from('menu_items').delete().eq(column, value).eq('id', menuItemId);
 }
 
 export async function syncStockVariableUpsertToSupabase(
-  ownerId: string,
+  scope: TenantScope,
   variable: StockVariable
 ): Promise<void> {
-  if (!supabase || !ownerId) return;
+  if (!supabase || !scope.ownerId) return;
   const rows = [
-    toStockVariableRow(ownerId, variable),
-    ...variable.entries.map((entry) => toStockSpendEntryRow(ownerId, variable.id, entry)),
+    toStockVariableRow(scope, variable),
+    ...variable.entries.map((entry) => toStockSpendEntryRow(scope, variable.id, entry)),
   ];
   await supabase.from('inventory_items').upsert(rows);
 }
 
 export async function syncStockSpendEntryUpsertToSupabase(
-  ownerId: string,
+  scope: TenantScope,
   variable: StockVariable,
   entry: StockSpendEntry
 ): Promise<void> {
-  if (!supabase || !ownerId) return;
+  if (!supabase || !scope.ownerId) return;
   await supabase
     .from('inventory_items')
     .upsert([
-      toStockVariableRow(ownerId, variable),
-      toStockSpendEntryRow(ownerId, variable.id, entry),
+      toStockVariableRow(scope, variable),
+      toStockSpendEntryRow(scope, variable.id, entry),
     ]);
 }
 
 export async function syncStockSpendEntryDeleteToSupabase(
-  ownerId: string,
+  scope: TenantScope,
   variable: StockVariable,
   entryId: string
 ): Promise<void> {
-  if (!supabase || !ownerId) return;
-  await supabase.from('inventory_items').delete().eq('owner_id', ownerId).eq('id', entryId);
-  await supabase.from('inventory_items').upsert(toStockVariableRow(ownerId, variable));
+  if (!supabase || !scope.ownerId) return;
+  const { column, value } = getScopeFilterColumn(scope);
+  await supabase.from('inventory_items').delete().eq(column, value).eq('id', entryId);
+  await supabase.from('inventory_items').upsert(toStockVariableRow(scope, variable));
 }
 
 export async function syncStockVariableDeleteToSupabase(
-  ownerId: string,
+  scope: TenantScope,
   variableId: string
 ): Promise<void> {
-  if (!supabase || !ownerId) return;
+  if (!supabase || !scope.ownerId) return;
+  const { column, value } = getScopeFilterColumn(scope);
   await supabase
     .from('inventory_items')
     .delete()
-    .eq('owner_id', ownerId)
+    .eq(column, value)
     .eq('category', STOCK_SPEND_CATEGORY)
     .eq('unit', variableId);
-  await supabase.from('inventory_items').delete().eq('owner_id', ownerId).eq('id', variableId);
+  await supabase.from('inventory_items').delete().eq(column, value).eq('id', variableId);
+}
+
+function createVisibilityAwarePoller(
+  intervalMs: number,
+  onTick: () => void
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+
+  const runIfActive = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    onTick();
+  };
+
+  const timer = window.setInterval(runIfActive, intervalMs);
+  const handleVisibility = () => {
+    if (document.visibilityState === 'visible') {
+      runIfActive();
+    }
+  };
+  const handleFocus = () => {
+    runIfActive();
+  };
+
+  document.addEventListener('visibilitychange', handleVisibility);
+  window.addEventListener('focus', handleFocus);
+
+  return () => {
+    window.clearInterval(timer);
+    document.removeEventListener('visibilitychange', handleVisibility);
+    window.removeEventListener('focus', handleFocus);
+  };
 }
 
 /**
- * Subscribes to live Postgres Changes scoped strictly to this restaurant owner's rows.
+ * Subscribes to live updates scoped strictly to this outlet (or legacy owner).
+ * When routed through the same-origin /api/sb HTTP proxy (which cannot upgrade WebSockets
+ * on Vercel rewrites), uses a lightweight visibility-aware poller instead of broken sockets.
  */
 export function subscribeToSupabaseChanges(
-  ownerId: string,
+  scope: TenantScope,
   onRemoteChange: () => void
 ): () => void {
-  if (!supabase || !ownerId) return () => {};
+  if (!supabase || !scope.ownerId) return () => {};
+
+  if (isSupabaseProxied) {
+    return createVisibilityAwarePoller(4000, onRemoteChange);
+  }
 
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   const trigger = () => {
@@ -542,9 +622,10 @@ export function subscribeToSupabaseChanges(
     }, 250);
   };
 
-  const filter = `owner_id=eq.${ownerId}`;
+  const { column, value } = getScopeFilterColumn(scope);
+  const filter = `${column}=eq.${value}`;
   const channel = supabase
-    .channel(`qubilling_realtime_${ownerId}`)
+    .channel(`qubilling_realtime_${column}_${value}`)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'restaurant_settings', filter }, trigger)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'menu_items', filter }, trigger)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_items', filter }, trigger)
@@ -552,7 +633,10 @@ export function subscribeToSupabaseChanges(
     .on('postgres_changes', { event: '*', schema: 'public', table: 'kots', filter }, trigger)
     .subscribe();
 
+  const stopFallbackPoller = createVisibilityAwarePoller(30_000, onRemoteChange);
+
   return () => {
+    stopFallbackPoller();
     if (debounceTimer) clearTimeout(debounceTimer);
     void supabase?.removeChannel(channel);
   };
@@ -560,10 +644,18 @@ export function subscribeToSupabaseChanges(
 
 // ============================================================================
 // PUBLIC GUEST QR ORDERING API (unauthenticated customers scanning table QR)
+// Supports /guest?outlet=<outlet_id>&table=<n> and fallback /guest?r=<owner_id>&table=<n>
 // ============================================================================
+
+export interface GuestTenantTarget {
+  outletId?: string | null;
+  ownerId?: string | null;
+}
 
 export interface PublicGuestRestaurantData {
   ownerId: string;
+  organizationId?: string | null;
+  outletId?: string | null;
   restaurant: RestaurantProfile;
   pricing: PricingSettings;
   tables: RestaurantTable[];
@@ -573,32 +665,21 @@ export interface PublicGuestRestaurantData {
 }
 
 export async function fetchGuestRestaurantData(
-  ownerId: string
+  target: GuestTenantTarget
 ): Promise<PublicGuestRestaurantData | null> {
-  if (!supabase || !ownerId) return null;
+  if (!supabase || (!target.outletId && !target.ownerId)) return null;
 
-  const [settingsRes, menuRes, ordersRes, kotsRes] = await Promise.all([
-    supabase.from('restaurant_settings').select('*').eq('owner_id', ownerId).maybeSingle(),
-    supabase
-      .from('menu_items')
-      .select('*')
-      .eq('owner_id', ownerId)
-      .order('sort_order', { ascending: true }),
-    supabase
-      .from('orders')
-      .select('*')
-      .eq('owner_id', ownerId)
-      .eq('source', 'guest')
-      .order('created_at', { ascending: false })
-      .limit(50),
-    supabase
-      .from('kots')
-      .select('*')
-      .eq('owner_id', ownerId)
-      .order('created_at', { ascending: true })
-      .limit(100),
-  ]);
+  const settingsQuery = target.outletId
+    ? supabase.from('restaurant_settings').select('*').eq('outlet_id', target.outletId).maybeSingle()
+    : supabase
+        .from('restaurant_settings')
+        .select('*')
+        .eq('owner_id', target.ownerId as string)
+        .order('updated_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
 
+  const settingsRes = await settingsQuery;
   if (settingsRes.error) {
     throw new Error(settingsRes.error.message);
   }
@@ -607,13 +688,43 @@ export async function fetchGuestRestaurantData(
   }
 
   const s = settingsRes.data as Record<string, unknown>;
+  const resolvedOwnerId = String(s.owner_id || target.ownerId || '');
+  const resolvedOrgId = s.organization_id ? String(s.organization_id) : null;
+  const resolvedOutletId = s.outlet_id ? String(s.outlet_id) : target.outletId ?? null;
+
+  const filterCol = resolvedOutletId ? 'outlet_id' : 'owner_id';
+  const filterVal = resolvedOutletId || resolvedOwnerId;
+
+  const [menuRes, ordersRes, kotsRes] = await Promise.all([
+    supabase
+      .from('menu_items')
+      .select('*')
+      .eq(filterCol, filterVal)
+      .order('sort_order', { ascending: true }),
+    supabase
+      .from('orders')
+      .select('*')
+      .eq(filterCol, filterVal)
+      .eq('source', 'guest')
+      .order('created_at', { ascending: false })
+      .limit(50),
+    supabase
+      .from('kots')
+      .select('*')
+      .eq(filterCol, filterVal)
+      .order('created_at', { ascending: true })
+      .limit(100),
+  ]);
+
   const rawPrinterObj =
     s.printer_settings && typeof s.printer_settings === 'object'
       ? (s.printer_settings as Record<string, unknown>)
       : {};
 
   return {
-    ownerId,
+    ownerId: resolvedOwnerId,
+    organizationId: resolvedOrgId,
+    outletId: resolvedOutletId,
     restaurant: {
       name: String(s.name || DEFAULT_RESTAURANT.name),
       address: String(s.address || ''),
@@ -634,23 +745,27 @@ export async function fetchGuestRestaurantData(
 }
 
 export async function insertPublicGuestOrder(
-  ownerId: string,
+  scope: TenantScope,
   order: OrderRecord
 ): Promise<void> {
-  if (!supabase || !ownerId) {
+  if (!supabase || !scope.ownerId) {
     throw new Error('Ordering service unavailable');
   }
-  const { error } = await supabase.from('orders').insert(toOrderRow(ownerId, order));
+  const { error } = await supabase.from('orders').insert(toOrderRow(scope, order));
   if (error) {
     throw new Error(error.message);
   }
 }
 
 export function subscribeToGuestOrderUpdates(
-  ownerId: string,
+  target: GuestTenantTarget,
   onRemoteChange: () => void
 ): () => void {
-  if (!supabase || !ownerId) return () => {};
+  if (!supabase || (!target.outletId && !target.ownerId)) return () => {};
+
+  if (isSupabaseProxied) {
+    return createVisibilityAwarePoller(5000, onRemoteChange);
+  }
 
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   const trigger = () => {
@@ -660,16 +775,21 @@ export function subscribeToGuestOrderUpdates(
     }, 300);
   };
 
-  const filter = `owner_id=eq.${ownerId}`;
+  const column = target.outletId ? 'outlet_id' : 'owner_id';
+  const value = (target.outletId || target.ownerId) as string;
+  const filter = `${column}=eq.${value}`;
   const channel = supabase
-    .channel(`qubilling_guest_${ownerId}`)
+    .channel(`qubilling_guest_${column}_${value}`)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'restaurant_settings', filter }, trigger)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'menu_items', filter }, trigger)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'orders', filter }, trigger)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'kots', filter }, trigger)
     .subscribe();
 
+  const stopFallbackPoller = createVisibilityAwarePoller(30_000, onRemoteChange);
+
   return () => {
+    stopFallbackPoller();
     if (debounceTimer) clearTimeout(debounceTimer);
     void supabase?.removeChannel(channel);
   };

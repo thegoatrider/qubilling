@@ -62,10 +62,15 @@ function getStepIndex(status: string): number {
 
 export const GuestPage: React.FC = () => {
   const [searchParams] = useSearchParams();
-  const { user } = useAuth();
+  const { user, activeOrg, activeOutlet } = useAuth();
 
-  // Tenant restaurant ID comes from QR link (?r=<ownerId>), falling back to logged-in staff account
-  const restaurantId = (searchParams.get('r') || user?.id || '').trim();
+  // Tenant resolution: prefer multi-outlet ?outlet=<outlet_id>, fall back to legacy ?r=<owner_id>
+  // or the signed-in staff account's active outlet / owner.
+  const paramOutletId = (searchParams.get('outlet') || '').trim();
+  const paramOwnerId = (searchParams.get('r') || '').trim();
+  const targetOutletId = paramOutletId || (!paramOwnerId ? activeOutlet?.id || '' : '');
+  const targetOwnerId = paramOwnerId || (!targetOutletId ? activeOrg?.owner_id || user?.id || '' : '');
+  const hasTarget = Boolean(targetOutletId || targetOwnerId);
 
   const [data, setData] = useState<PublicGuestRestaurantData | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -95,31 +100,37 @@ export const GuestPage: React.FC = () => {
   }, []);
 
   const refreshRestaurant = useCallback(async () => {
-    if (!restaurantId) {
+    if (!hasTarget) {
       setData(null);
       setLoading(false);
       return;
     }
     try {
-      const res = await fetchGuestRestaurantData(restaurantId);
-      setData(res);
+      const res = await fetchGuestRestaurantData({
+        outletId: targetOutletId || null,
+        ownerId: targetOwnerId || null,
+      });
+      setData((prev) => (JSON.stringify(prev) === JSON.stringify(res) ? prev : res));
       setLoadError(null);
     } catch (err: unknown) {
       setLoadError(err instanceof Error ? err.message : 'Unable to load menu');
     } finally {
       setLoading(false);
     }
-  }, [restaurantId]);
+  }, [hasTarget, targetOutletId, targetOwnerId]);
 
   useEffect(() => {
     setLoading(true);
     void refreshRestaurant();
-    if (!restaurantId) return;
-    const unsub = subscribeToGuestOrderUpdates(restaurantId, () => {
-      void refreshRestaurant();
-    });
+    if (!hasTarget) return;
+    const unsub = subscribeToGuestOrderUpdates(
+      { outletId: targetOutletId || null, ownerId: targetOwnerId || null },
+      () => {
+        void refreshRestaurant();
+      }
+    );
     return unsub;
-  }, [restaurantId, refreshRestaurant]);
+  }, [hasTarget, targetOutletId, targetOwnerId, refreshRestaurant]);
 
   const fallbackTableNumber = data?.tables[0]?.number ?? 1;
   const rawTableParam = searchParams.get('table');
@@ -250,7 +261,7 @@ export const GuestPage: React.FC = () => {
   const totalQty = cart.reduce((s, l) => s + l.quantity, 0);
 
   const handlePlaceOrder = async () => {
-    if (cart.length === 0 || !data || !restaurantId) return;
+    if (cart.length === 0 || !data || !data.ownerId) return;
     setPlaceError(null);
     setPlacingOrder(true);
     try {
@@ -284,7 +295,14 @@ export const GuestPage: React.FC = () => {
         createdAt: now.toISOString(),
       };
 
-      await insertPublicGuestOrder(restaurantId, newOrder);
+      await insertPublicGuestOrder(
+        {
+          ownerId: data.ownerId,
+          organizationId: data.organizationId ?? null,
+          outletId: data.outletId ?? null,
+        },
+        newOrder
+      );
 
       setData((prev) =>
         prev ? { ...prev, guestOrders: [newOrder, ...prev.guestOrders] } : prev
@@ -313,7 +331,7 @@ export const GuestPage: React.FC = () => {
     );
   }
 
-  if (!restaurantId || !data) {
+  if (!hasTarget || !data) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F7F6F3] px-4">
         <div className="w-full max-w-sm rounded-2xl border border-stone-200 bg-white p-6 text-center shadow-xs">

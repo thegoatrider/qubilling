@@ -6,11 +6,13 @@ import {
   Check,
   Percent,
   Printer,
+  RotateCcw,
   Settings,
   Sparkles,
   Unplug,
   Usb,
 } from 'lucide-react';
+import { useAuth } from '../store/authStore';
 import { usePosStore } from '../store/posStore';
 import { calculateOrderBill, formatPaiseInr } from '../lib/pricing-tax-engine';
 import { buildTestSlipPrintJob } from '../lib/printJobBuilders';
@@ -23,6 +25,7 @@ const GST_PRESETS = [0, 5, 12, 18] as const;
 const SC_PRESETS = [0, 5, 10] as const;
 
 export const AdminPage: React.FC = () => {
+  const { activeOrg, activeOutlet, isDemoEngine } = useAuth();
   const {
     state,
     hardwarePrinter,
@@ -33,6 +36,8 @@ export const AdminPage: React.FC = () => {
     updateRestaurantProfile,
     updatePricingSettings,
     updatePrinterSettings,
+    resetDemoData,
+    demoResetting,
   } = usePosStore();
 
   // Restaurant profile draft fields
@@ -112,6 +117,48 @@ export const AdminPage: React.FC = () => {
           </span>
         )}
       </div>
+
+      {isDemoEngine && (
+        <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-indigo-200 bg-indigo-50/70 px-5 py-4">
+          <div className="flex items-start gap-3">
+            <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-xs">
+              <Sparkles className="h-4.5 w-4.5" />
+            </span>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-extrabold text-indigo-950">
+                  Qubill Demo Engine Active
+                </h2>
+                <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
+                  Complimentary · Isolated RLS
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-indigo-900/80">
+                Scoped strictly to{' '}
+                <strong>{activeOrg?.name || 'Qubill Demo Engine'}</strong>
+                {activeOutlet?.name ? ` · ${activeOutlet.name}` : ''}. No real customer data is
+                accessible here. Restore sample menu items, tables, stock spend, and completed
+                orders anytime before a walkthrough.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={demoResetting}
+            onClick={async () => {
+              await resetDemoData();
+              showToast('Sample demo menu, tables, stock & orders restored');
+            }}
+            className="inline-flex min-h-[40px] shrink-0 items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <RotateCcw className={`h-3.5 w-3.5 ${demoResetting ? 'animate-spin' : ''}`} />
+            <span>
+              {demoResetting ? 'Seeding Sample Data...' : 'Reset / Seed Sample Demo Data'}
+            </span>
+          </button>
+        </section>
+      )}
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         {/* 1. Restaurant Identity & GSTIN */}

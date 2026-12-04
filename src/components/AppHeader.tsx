@@ -1,36 +1,38 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
+  AlertTriangle,
   BarChart3,
   Check,
   ChefHat,
   Cloud,
   ExternalLink,
+  LogOut,
   Pencil,
   Printer,
-  RotateCcw,
   Settings,
   ShoppingBag,
   Smartphone,
   WifiOff,
-  X,
 } from 'lucide-react';
 import { usePosStore } from '../store/posStore';
+import { useAuth } from '../store/authStore';
 
 export const AppHeader: React.FC = () => {
+  const { user, signOut } = useAuth();
   const {
+    ownerId,
     state,
     isOnline,
     cloudStatus,
+    cloudError,
     hardwarePrinter,
     updateRestaurantName,
-    resetDemo,
   } = usePosStore();
   const location = useLocation();
 
   const [editingName, setEditingName] = useState(false);
   const [draftName, setDraftName] = useState(state.restaurant.name);
-  const [confirmReset, setConfirmReset] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -43,12 +45,6 @@ export const AppHeader: React.FC = () => {
       inputRef.current?.select();
     }
   }, [editingName]);
-
-  useEffect(() => {
-    if (!confirmReset) return;
-    const t = setTimeout(() => setConfirmReset(false), 4500);
-    return () => clearTimeout(t);
-  }, [confirmReset]);
 
   // Active KDS tickets = pending or accepted (Ready completes the 2-step KDS workflow)
   const activeKotsCount = state.kots.filter(
@@ -68,8 +64,7 @@ export const AppHeader: React.FC = () => {
     setEditingName(false);
   };
 
-  const defaultGuestTable =
-    state.tables.find((t) => t.number === 3) || state.tables[0];
+  const defaultGuestTable = state.tables[0];
   const guestTableNum = defaultGuestTable?.number ?? 1;
 
   const navItems = [
@@ -88,8 +83,8 @@ export const AppHeader: React.FC = () => {
       badgeColor: 'bg-[#C2410C] text-white',
     },
     {
-      to: `/guest?table=${guestTableNum}`,
-      label: `Guest T${guestTableNum}`,
+      to: `/guest?r=${encodeURIComponent(ownerId)}&table=${guestTableNum}`,
+      label: defaultGuestTable ? `Guest T${guestTableNum}` : 'Guest QR',
       icon: Smartphone,
       matchPrefix: '/guest',
     },
@@ -108,7 +103,7 @@ export const AppHeader: React.FC = () => {
   return (
     <header className="sticky top-0 z-30 border-b border-stone-200/90 bg-white/95 backdrop-blur-md">
       <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2 px-3 py-2.5 sm:px-5">
-        {/* Left: Editable Restaurant Name + Demo Tag */}
+        {/* Left: Editable Restaurant Name + Cloud Status */}
         <div className="flex min-w-0 items-center gap-2.5">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#C2410C] text-sm font-bold text-white shadow-sm">
             {state.restaurant.name.slice(0, 1).toUpperCase()}
@@ -148,7 +143,7 @@ export const AppHeader: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setEditingName(true)}
-                  title="Tap to rename restaurant for your client pitch"
+                  title="Tap to rename your restaurant"
                   className="group flex max-w-[180px] items-center gap-1.5 rounded-lg px-1 py-0.5 text-left transition hover:bg-stone-100 sm:max-w-[260px]"
                 >
                   <span className="truncate text-base font-bold tracking-tight text-zinc-900">
@@ -157,10 +152,6 @@ export const AppHeader: React.FC = () => {
                   <Pencil className="h-3.5 w-3.5 shrink-0 text-stone-400 transition group-hover:text-[#C2410C]" />
                 </button>
               )}
-
-              <span className="shrink-0 rounded-full border border-orange-200 bg-orange-50 px-2 py-0.5 text-[11px] font-semibold tracking-wide text-[#C2410C]">
-                Demo build
-              </span>
 
               {!isOnline ? (
                 <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-zinc-900 px-2 py-0.5 text-[11px] font-medium text-white">
@@ -175,11 +166,20 @@ export const AppHeader: React.FC = () => {
                   <Cloud className="h-3 w-3" />
                   Cloud Live
                 </span>
+              ) : cloudStatus === 'error' ? (
+                <span
+                  title={cloudError || 'Cloud sync needs database migration'}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800"
+                >
+                  <AlertTriangle className="h-3 w-3" />
+                  Sync Error
+                </span>
               ) : null}
             </div>
 
             <p className="hidden truncate pl-1 text-[11px] text-stone-500 sm:block">
-              GSTIN {state.restaurant.gstin} · GST {state.pricing.foodGstPercent}%
+              {state.restaurant.gstin ? `GSTIN ${state.restaurant.gstin} · ` : ''}
+              GST {state.pricing.foodGstPercent}%
               {state.pricing.serviceChargeEnabled && state.pricing.serviceChargePercent > 0
                 ? ` · SC ${state.pricing.serviceChargePercent}%`
                 : ''}
@@ -222,7 +222,7 @@ export const AppHeader: React.FC = () => {
             href="/kitchen"
             target="_blank"
             rel="noopener noreferrer"
-            title="Open Kitchen Display in a new tab to demo live sync"
+            title="Open Kitchen Display in a new tab"
             className="hidden min-h-[40px] items-center gap-1 rounded-xl border border-stone-200 px-2.5 py-2 text-xs font-medium text-stone-600 transition hover:border-stone-300 hover:bg-stone-50 xl:inline-flex"
           >
             <span>Split Tab</span>
@@ -230,7 +230,7 @@ export const AppHeader: React.FC = () => {
           </a>
         </nav>
 
-        {/* Right: Direct Printer Status + Reset Demo */}
+        {/* Right: Direct Printer Status + Signed-in Account / Sign Out */}
         <div className="order-2 flex items-center gap-2 sm:order-3">
           {hardwarePrinter.connected && (
             <Link
@@ -248,38 +248,23 @@ export const AppHeader: React.FC = () => {
               </span>
             </Link>
           )}
-          {confirmReset ? (
-            <div className="flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 p-1">
-              <button
-                type="button"
-                onClick={() => {
-                  resetDemo();
-                  setConfirmReset(false);
-                }}
-                className="rounded-lg bg-red-600 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-red-700"
-              >
-                Confirm Reset
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmReset(false)}
-                className="rounded-lg p-1 text-red-700 hover:bg-red-100"
-                aria-label="Cancel reset"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setConfirmReset(true)}
-              title="Reset demo data back to initial state"
-              className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-stone-600 transition hover:border-stone-300 hover:bg-stone-50 hover:text-zinc-900"
+          {user?.email && (
+            <span
+              title={user.email}
+              className="hidden max-w-[160px] truncate text-xs font-medium text-stone-500 xl:inline"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Reset demo</span>
-            </button>
+              {user.email}
+            </span>
           )}
+          <button
+            type="button"
+            onClick={() => void signOut()}
+            title="Sign out of QUBilling"
+            className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-stone-600 transition hover:border-red-200 hover:bg-red-50 hover:text-red-700"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Sign Out</span>
+          </button>
         </div>
       </div>
     </header>

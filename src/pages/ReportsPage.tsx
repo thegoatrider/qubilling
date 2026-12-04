@@ -185,7 +185,8 @@ export const ReportsPage: React.FC = () => {
             </h1>
           </div>
           <p className="mt-0.5 text-xs text-stone-500">
-            {state.restaurant.name} · GSTIN {state.restaurant.gstin} · Weekly, Monthly, Quarterly &amp; Annual Ledger
+            {state.restaurant.name}
+            {state.restaurant.gstin ? ` · GSTIN ${state.restaurant.gstin}` : ''} · Weekly, Monthly, Quarterly &amp; Annual Ledger
           </p>
         </div>
 

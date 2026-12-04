@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Banknote,
   BellRing,
@@ -1259,8 +1260,28 @@ export const PosPage: React.FC = () => {
           )}
 
           {/* Menu Cards Grid with Inline - qty + Stepper */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {filteredMenu.map((item) => {
+          {filteredMenu.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-stone-300 bg-white px-6 py-14 text-center">
+              <p className="text-base font-bold text-zinc-900">
+                {state.menu.length === 0 ? 'Your menu is empty' : 'No matching menu items'}
+              </p>
+              <p className="mx-auto mt-1 max-w-sm text-xs text-stone-500">
+                {state.menu.length === 0
+                  ? 'Start by adding your restaurant details, tables (with QR codes), and menu items in Admin.'
+                  : 'Try clearing your search or switching menu categories.'}
+              </p>
+              {state.menu.length === 0 && (
+                <Link
+                  to="/admin"
+                  className="mt-4 inline-flex min-h-[42px] items-center justify-center rounded-xl bg-[#C2410C] px-4 text-xs font-bold text-white shadow-xs transition hover:bg-[#9A3412]"
+                >
+                  Open Admin Setup →
+                </Link>
+              )}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              {filteredMenu.map((item) => {
               const qty = itemCountInCart.get(item.id) || 0;
               const hasMods = Boolean(item.modifiers && item.modifiers.length > 0);
               return (
@@ -1379,7 +1400,8 @@ export const PosPage: React.FC = () => {
                 </div>
               );
             })}
-          </div>
+            </div>
+          )}
         </div>
       </section>
 

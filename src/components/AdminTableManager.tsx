@@ -18,9 +18,10 @@ interface AdminTableManagerProps {
   onNotify: (msg: string) => void;
 }
 
-function getTableOrderUrl(tableNumber: number): string {
-  if (typeof window === 'undefined') return `/guest?table=${tableNumber}`;
-  return `${window.location.origin}/guest?table=${tableNumber}`;
+function getTableOrderUrl(ownerId: string, tableNumber: number): string {
+  const path = `/guest?r=${encodeURIComponent(ownerId)}&table=${tableNumber}`;
+  if (typeof window === 'undefined') return path;
+  return `${window.location.origin}${path}`;
 }
 
 /**
@@ -101,7 +102,7 @@ async function buildPrintableQrCardDataUrl(
 }
 
 export const AdminTableManager: React.FC<AdminTableManagerProps> = ({ onNotify }) => {
-  const { state, addTable, deleteTable } = usePosStore();
+  const { ownerId, state, addTable, deleteTable } = usePosStore();
 
   const [showCustomForm, setShowCustomForm] = useState(false);
   const [customNumber, setCustomNumber] = useState('');
@@ -138,7 +139,7 @@ export const AdminTableManager: React.FC<AdminTableManagerProps> = ({ onNotify }
       const nextMap: Record<string, string> = {};
       await Promise.all(
         state.tables.map(async (table) => {
-          const url = getTableOrderUrl(table.number);
+          const url = getTableOrderUrl(ownerId, table.number);
           try {
             nextMap[table.id] = await QRCode.toDataURL(url, {
               width: 280,
@@ -159,7 +160,7 @@ export const AdminTableManager: React.FC<AdminTableManagerProps> = ({ onNotify }
     return () => {
       cancelled = true;
     };
-  }, [state.tables]);
+  }, [state.tables, ownerId]);
 
   const handleQuickAddTable = () => {
     const created = addTable();
@@ -212,7 +213,7 @@ export const AdminTableManager: React.FC<AdminTableManagerProps> = ({ onNotify }
   };
 
   const handleCopyLink = async (table: RestaurantTable) => {
-    const url = getTableOrderUrl(table.number);
+    const url = getTableOrderUrl(ownerId, table.number);
     try {
       await navigator.clipboard.writeText(url);
       setCopiedId(table.id);
@@ -224,7 +225,7 @@ export const AdminTableManager: React.FC<AdminTableManagerProps> = ({ onNotify }
   };
 
   const handleDownloadQrCard = async (table: RestaurantTable) => {
-    const url = getTableOrderUrl(table.number);
+    const url = getTableOrderUrl(ownerId, table.number);
     const dataUrl = await buildPrintableQrCardDataUrl(state.restaurant.name, table, url);
     const a = document.createElement('a');
     a.href = dataUrl;
@@ -236,7 +237,7 @@ export const AdminTableManager: React.FC<AdminTableManagerProps> = ({ onNotify }
   };
 
   const handlePrintQrCard = async (table: RestaurantTable) => {
-    const url = getTableOrderUrl(table.number);
+    const url = getTableOrderUrl(ownerId, table.number);
     const dataUrl = await buildPrintableQrCardDataUrl(state.restaurant.name, table, url);
     const popup = window.open('', '_blank', 'width=560,height=740');
     if (!popup) {
@@ -376,7 +377,7 @@ export const AdminTableManager: React.FC<AdminTableManagerProps> = ({ onNotify }
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {state.tables.map((table) => {
             const qrSrc = qrMap[table.id];
-            const orderUrl = getTableOrderUrl(table.number);
+            const orderUrl = getTableOrderUrl(ownerId, table.number);
             const isBusy = busyTableNumbers.has(table.number);
             const isConfirming = confirmDeleteId === table.id;
 
@@ -551,7 +552,7 @@ export const AdminTableManager: React.FC<AdminTableManagerProps> = ({ onNotify }
               {/* Ordering URL + Copy */}
               <div className="mt-3 flex items-center gap-1.5 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-left">
                 <span className="min-w-0 flex-1 truncate font-mono-receipt text-[11px] text-stone-600">
-                  {getTableOrderUrl(activeQrTable.number)}
+                  {getTableOrderUrl(ownerId, activeQrTable.number)}
                 </span>
                 <button
                   type="button"
@@ -593,7 +594,7 @@ export const AdminTableManager: React.FC<AdminTableManagerProps> = ({ onNotify }
               </div>
 
               <a
-                href={getTableOrderUrl(activeQrTable.number)}
+                href={getTableOrderUrl(ownerId, activeQrTable.number)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="mt-2 inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 text-xs font-bold text-zinc-700 transition hover:border-[#C2410C] hover:text-[#C2410C]"

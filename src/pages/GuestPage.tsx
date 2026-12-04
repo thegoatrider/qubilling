@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
+  AlertCircle,
   ArrowLeft,
   CheckCircle2,
   ChefHat,
@@ -10,17 +11,25 @@ import {
   ShoppingBag,
   SlidersHorizontal,
   Sparkles,
+  UtensilsCrossed,
   WifiOff,
   X,
 } from 'lucide-react';
-import type { MenuItem } from '../data/seed';
+import type { MenuItem, OrderRecord } from '../data/seed';
 import {
   calculateOrderBill,
   formatPaiseInr,
   type LineItemInput,
   type Station,
 } from '../lib/pricing-tax-engine';
-import { usePosStore } from '../store/posStore';
+import { deriveOrderStatus } from '../lib/kot-state-derivation';
+import {
+  fetchGuestRestaurantData,
+  insertPublicGuestOrder,
+  subscribeToGuestOrderUpdates,
+  type PublicGuestRestaurantData,
+} from '../lib/supabaseSync';
+import { useAuth } from '../store/authStore';
 import { ModifierModal } from '../components/ModifierModal';
 
 interface GuestCartLine extends LineItemInput {
@@ -53,28 +62,78 @@ function getStepIndex(status: string): number {
 
 export const GuestPage: React.FC = () => {
   const [searchParams] = useSearchParams();
-  const { state, isOnline, createGuestOrder, getDerivedOrder } = usePosStore();
+  const { user } = useAuth();
 
-  const fallbackTableNumber = state.tables[0]?.number ?? 1;
-  const rawTableParam = searchParams.get('table');
-  const rawTable = rawTableParam ? parseInt(rawTableParam, 10) : NaN;
-  const tableNumber =
-    Number.isFinite(rawTable) && rawTable >= 1 && rawTable <= 999
-      ? rawTable
-      : fallbackTableNumber;
-  const matchedTable = state.tables.find((t) => t.number === tableNumber);
-  const tableLabel = matchedTable?.label || `Table ${tableNumber}`;
+  // Tenant restaurant ID comes from QR link (?r=<ownerId>), falling back to logged-in staff account
+  const restaurantId = (searchParams.get('r') || user?.id || '').trim();
+
+  const [data, setData] = useState<PublicGuestRestaurantData | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
 
   const [stationFilter, setStationFilter] = useState<'all' | Station>('all');
   const [cart, setCart] = useState<GuestCartLine[]>([]);
   const [customizingItem, setCustomizingItem] = useState<MenuItem | null>(null);
   const [bagOpen, setBagOpen] = useState(false);
   const [orderNote, setOrderNote] = useState('');
+  const [placingOrder, setPlacingOrder] = useState(false);
+  const [placeError, setPlaceError] = useState<string | null>(null);
   const [justPlacedOrderNumber, setJustPlacedOrderNumber] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  const refreshRestaurant = useCallback(async () => {
+    if (!restaurantId) {
+      setData(null);
+      setLoading(false);
+      return;
+    }
+    try {
+      const res = await fetchGuestRestaurantData(restaurantId);
+      setData(res);
+      setLoadError(null);
+    } catch (err: unknown) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to load menu');
+    } finally {
+      setLoading(false);
+    }
+  }, [restaurantId]);
+
+  useEffect(() => {
+    setLoading(true);
+    void refreshRestaurant();
+    if (!restaurantId) return;
+    const unsub = subscribeToGuestOrderUpdates(restaurantId, () => {
+      void refreshRestaurant();
+    });
+    return unsub;
+  }, [restaurantId, refreshRestaurant]);
+
+  const fallbackTableNumber = data?.tables[0]?.number ?? 1;
+  const rawTableParam = searchParams.get('table');
+  const rawTable = rawTableParam ? parseInt(rawTableParam, 10) : NaN;
+  const tableNumber =
+    Number.isFinite(rawTable) && rawTable >= 1 && rawTable <= 999
+      ? rawTable
+      : fallbackTableNumber;
+  const matchedTable = data?.tables.find((t) => t.number === tableNumber);
+  const tableLabel = matchedTable?.label || `Table ${tableNumber}`;
 
   const tableOrders = useMemo(
     () =>
-      state.orders
+      (data?.guestOrders || [])
         .filter(
           (o) =>
             o.source === 'guest' &&
@@ -82,15 +141,15 @@ export const GuestPage: React.FC = () => {
             o.baseStatus !== 'cancelled'
         )
         .slice(0, 3),
-    [state.orders, tableNumber]
+    [data?.guestOrders, tableNumber]
   );
 
   const filteredMenu = useMemo(
     () =>
-      state.menu.filter(
+      (data?.menu || []).filter(
         (item) => stationFilter === 'all' || item.station === stationFilter
       ),
-    [state.menu, stationFilter]
+    [data?.menu, stationFilter]
   );
 
   const itemCountInCart = useMemo(() => {
@@ -181,24 +240,106 @@ export const GuestPage: React.FC = () => {
     });
   };
 
-  const bill = useMemo(
-    () => calculateOrderBill(cart, state.pricing),
-    [cart, state.pricing]
-  );
+  const pricing = data?.pricing ?? {
+    foodGstPercent: 5,
+    serviceChargePercent: 0,
+    serviceChargeEnabled: false,
+  };
+
+  const bill = useMemo(() => calculateOrderBill(cart, pricing), [cart, pricing]);
   const totalQty = cart.reduce((s, l) => s + l.quantity, 0);
 
-  const handlePlaceOrder = () => {
-    if (cart.length === 0) return;
-    const order = createGuestOrder({
-      tableNumber,
-      items: cart.map(({ cartKey: _k, ...rest }) => rest),
-      specialInstructions: orderNote,
-    });
-    setCart([]);
-    setOrderNote('');
-    setBagOpen(false);
-    setJustPlacedOrderNumber(order.orderNumber);
+  const handlePlaceOrder = async () => {
+    if (cart.length === 0 || !data || !restaurantId) return;
+    setPlaceError(null);
+    setPlacingOrder(true);
+    try {
+      const now = new Date();
+      const suffix = String(now.getTime()).slice(-4);
+      const orderNumber = `QR-${suffix}`;
+      const orderId = `ord_guest_${now.getTime()}_${Math.random().toString(36).slice(2, 6)}`;
+      const lineInputs = cart.map(({ cartKey: _k, ...rest }) => rest);
+      const computed = calculateOrderBill(lineInputs, data.pricing);
+
+      const newOrder: OrderRecord = {
+        id: orderId,
+        orderNumber,
+        source: 'guest',
+        orderType: 'dine_in',
+        tableNumber,
+        tableLabel,
+        baseStatus: 'payment_pending',
+        items: computed.lineItems,
+        subtotalPaise: computed.subtotalPaise,
+        discountPaise: 0,
+        serviceChargePaise: computed.serviceChargePaise,
+        serviceChargePercent: data.pricing.serviceChargePercent,
+        taxableBasePaise: computed.taxableBasePaise,
+        cgstPaise: computed.cgstPaise,
+        sgstPaise: computed.sgstPaise,
+        totalGstPaise: computed.totalGstPaise,
+        gstPercent: data.pricing.foodGstPercent,
+        totalGrossPaise: computed.totalGrossPaise,
+        specialInstructions: orderNote.trim() || undefined,
+        createdAt: now.toISOString(),
+      };
+
+      await insertPublicGuestOrder(restaurantId, newOrder);
+
+      setData((prev) =>
+        prev ? { ...prev, guestOrders: [newOrder, ...prev.guestOrders] } : prev
+      );
+      setCart([]);
+      setOrderNote('');
+      setBagOpen(false);
+      setJustPlacedOrderNumber(orderNumber);
+    } catch (err: unknown) {
+      setPlaceError(
+        err instanceof Error ? err.message : 'Could not place order. Please try again.'
+      );
+    } finally {
+      setPlacingOrder(false);
+    }
   };
+
+  if (loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F7F6F3] px-4">
+        <div className="text-center">
+          <div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-3 border-stone-200 border-t-[#C2410C]" />
+          <p className="text-xs font-semibold text-stone-500">Loading restaurant menu...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!restaurantId || !data) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F7F6F3] px-4">
+        <div className="w-full max-w-sm rounded-2xl border border-stone-200 bg-white p-6 text-center shadow-xs">
+          <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-orange-50 text-[#C2410C]">
+            <UtensilsCrossed className="h-6 w-6" />
+          </div>
+          <h1 className="text-base font-extrabold text-zinc-900">
+            {loadError ? 'Unable to Load Menu' : 'Invalid Table QR Link'}
+          </h1>
+          <p className="mt-1.5 text-xs leading-relaxed text-stone-500">
+            {loadError
+              ? loadError
+              : 'Please scan the QR code placed on your restaurant table to open the ordering menu.'}
+          </p>
+          {user && (
+            <Link
+              to="/admin"
+              className="mt-4 inline-flex min-h-[40px] items-center justify-center rounded-xl bg-[#C2410C] px-4 text-xs font-bold text-white hover:bg-[#9A3412]"
+            >
+              Back to Admin
+            </Link>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#F7F6F3] pb-28">
@@ -208,11 +349,8 @@ export const GuestPage: React.FC = () => {
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h1 className="truncate text-base font-extrabold tracking-tight text-zinc-900">
-                {state.restaurant.name}
+                {data.restaurant.name}
               </h1>
-              <span className="shrink-0 rounded-full border border-orange-200 bg-orange-50 px-2 py-0.5 text-[10px] font-bold text-[#C2410C]">
-                Demo build
-              </span>
               {!isOnline && (
                 <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-zinc-900 px-2 py-0.5 text-[10px] font-semibold text-white">
                   <WifiOff className="h-3 w-3" />
@@ -221,7 +359,7 @@ export const GuestPage: React.FC = () => {
               )}
             </div>
             <p className="mt-0.5 text-xs text-stone-500">
-              Self-Order Menu · GST {state.pricing.foodGstPercent}% extra
+              Self-Order Menu · GST {data.pricing.foodGstPercent}% extra
             </p>
           </div>
 
@@ -229,14 +367,16 @@ export const GuestPage: React.FC = () => {
             <span className="rounded-xl bg-[#C2410C] px-3 py-1.5 text-xs font-extrabold text-white shadow-xs">
               {tableLabel}
             </span>
-            <Link
-              to="/"
-              title="Back to Staff POS"
-              className="inline-flex h-8 items-center gap-1 rounded-lg border border-stone-200 px-2 text-xs font-semibold text-stone-600 hover:bg-stone-100"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              POS
-            </Link>
+            {user && (
+              <Link
+                to="/"
+                title="Back to Staff POS"
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-stone-200 px-2 text-xs font-semibold text-stone-600 hover:bg-stone-100"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                POS
+              </Link>
+            )}
           </div>
         </div>
       </header>
@@ -274,7 +414,8 @@ export const GuestPage: React.FC = () => {
               Your {tableLabel} Orders (Live Status)
             </p>
             {tableOrders.map((order) => {
-              const derived = getDerivedOrder(order);
+              const orderKots = data.kots.filter((k) => k.orderId === order.id);
+              const derived = deriveOrderStatus(order.baseStatus, orderKots);
               const stepIdx = getStepIndex(derived.orderStatus);
               return (
                 <div
@@ -377,111 +518,122 @@ export const GuestPage: React.FC = () => {
         </div>
 
         {/* Menu List */}
-        <div className="space-y-3">
-          {filteredMenu.map((item) => {
-            const qty = itemCountInCart.get(item.id) || 0;
-            const hasMods = Boolean(item.modifiers && item.modifiers.length > 0);
-            return (
-              <div
-                key={item.id}
-                onClick={() => {
-                  if (hasMods) setCustomizingItem(item);
-                  else addToCart(item, 1);
-                }}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
+        {filteredMenu.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-stone-300 bg-white px-5 py-12 text-center">
+            <p className="text-sm font-bold text-zinc-800">Menu is currently empty</p>
+            <p className="mt-1 text-xs text-stone-500">
+              {data.menu.length === 0
+                ? 'This restaurant has not added menu items yet.'
+                : 'No items available in this category.'}
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {filteredMenu.map((item) => {
+              const qty = itemCountInCart.get(item.id) || 0;
+              const hasMods = Boolean(item.modifiers && item.modifiers.length > 0);
+              return (
+                <div
+                  key={item.id}
+                  onClick={() => {
                     if (hasMods) setCustomizingItem(item);
                     else addToCart(item, 1);
-                  }
-                }}
-                className={`flex cursor-pointer items-center justify-between gap-4 rounded-2xl border bg-white p-4 transition active:scale-[0.99] ${
-                  qty > 0 ? 'border-[#C2410C] ring-1 ring-[#C2410C]/15' : 'border-stone-200'
-                }`}
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="mb-1 flex items-center gap-2">
-                    <span
-                      className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded-xs border ${
-                        item.isVeg ? 'border-emerald-600' : 'border-red-600'
-                      }`}
-                    >
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          item.isVeg ? 'bg-emerald-600' : 'bg-red-600'
-                        }`}
-                      />
-                    </span>
-                    <span className="text-[11px] font-semibold tracking-wider text-stone-400 uppercase">
-                      {item.station}
-                    </span>
-                    {item.popular && (
-                      <span className="rounded-md bg-orange-50 px-1.5 py-0.5 text-[10px] font-bold text-[#C2410C]">
-                        Popular
-                      </span>
-                    )}
-                  </div>
-                  <h3 className="text-[15px] font-bold text-zinc-900">{item.name}</h3>
-                  <p className="mt-0.5 text-xs leading-relaxed text-stone-500">
-                    {item.description}
-                  </p>
-                  <div className="mt-2 flex items-center gap-2">
-                    <span className="text-sm font-extrabold text-zinc-900 tabular-nums">
-                      {formatPaiseInr(item.pricePaise, true)}
-                    </span>
-                    {hasMods && (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-stone-500">
-                        <SlidersHorizontal className="h-3 w-3" />
-                        Customizable
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                {qty > 0 ? (
-                  <div
-                    onClick={(e) => e.stopPropagation()}
-                    className="inline-flex h-10 shrink-0 items-center rounded-xl bg-[#C2410C] p-0.5 text-white shadow-xs"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => adjustMenuItemQtyInline(item, -1)}
-                      className="flex h-9 w-9 items-center justify-center rounded-lg hover:bg-white/15"
-                      aria-label={`Decrease quantity of ${item.name}`}
-                    >
-                      <Minus className="h-4 w-4 stroke-[2.5]" />
-                    </button>
-                    <span className="min-w-[26px] text-center text-sm font-extrabold tabular-nums">
-                      {qty}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => adjustMenuItemQtyInline(item, 1)}
-                      className="flex h-9 w-9 items-center justify-center rounded-lg hover:bg-white/15"
-                      aria-label={`Increase quantity of ${item.name}`}
-                    >
-                      <Plus className="h-4 w-4 stroke-[2.5]" />
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
+                  }}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
                       if (hasMods) setCustomizingItem(item);
-                      else adjustMenuItemQtyInline(item, 1);
-                    }}
-                    className="flex min-h-[42px] min-w-[78px] shrink-0 items-center justify-center gap-1 rounded-xl border border-[#C2410C]/40 bg-orange-50 px-3 text-sm font-bold text-[#C2410C] transition hover:bg-[#C2410C] hover:text-white"
-                  >
-                    Add +
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
+                      else addToCart(item, 1);
+                    }
+                  }}
+                  className={`flex cursor-pointer items-center justify-between gap-4 rounded-2xl border bg-white p-4 transition active:scale-[0.99] ${
+                    qty > 0 ? 'border-[#C2410C] ring-1 ring-[#C2410C]/15' : 'border-stone-200'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="mb-1 flex items-center gap-2">
+                      <span
+                        className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded-xs border ${
+                          item.isVeg ? 'border-emerald-600' : 'border-red-600'
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            item.isVeg ? 'bg-emerald-600' : 'bg-red-600'
+                          }`}
+                        />
+                      </span>
+                      <span className="text-[11px] font-semibold tracking-wider text-stone-400 uppercase">
+                        {item.station}
+                      </span>
+                      {item.popular && (
+                        <span className="rounded-md bg-orange-50 px-1.5 py-0.5 text-[10px] font-bold text-[#C2410C]">
+                          Popular
+                        </span>
+                      )}
+                    </div>
+                    <h3 className="text-[15px] font-bold text-zinc-900">{item.name}</h3>
+                    <p className="mt-0.5 text-xs leading-relaxed text-stone-500">
+                      {item.description}
+                    </p>
+                    <div className="mt-2 flex items-center gap-2">
+                      <span className="text-sm font-extrabold text-zinc-900 tabular-nums">
+                        {formatPaiseInr(item.pricePaise, true)}
+                      </span>
+                      {hasMods && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-stone-500">
+                          <SlidersHorizontal className="h-3 w-3" />
+                          Customizable
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {qty > 0 ? (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="inline-flex h-10 shrink-0 items-center rounded-xl bg-[#C2410C] p-0.5 text-white shadow-xs"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => adjustMenuItemQtyInline(item, -1)}
+                        className="flex h-9 w-9 items-center justify-center rounded-lg hover:bg-white/15"
+                        aria-label={`Decrease quantity of ${item.name}`}
+                      >
+                        <Minus className="h-4 w-4 stroke-[2.5]" />
+                      </button>
+                      <span className="min-w-[26px] text-center text-sm font-extrabold tabular-nums">
+                        {qty}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => adjustMenuItemQtyInline(item, 1)}
+                        className="flex h-9 w-9 items-center justify-center rounded-lg hover:bg-white/15"
+                        aria-label={`Increase quantity of ${item.name}`}
+                      >
+                        <Plus className="h-4 w-4 stroke-[2.5]" />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (hasMods) setCustomizingItem(item);
+                        else adjustMenuItemQtyInline(item, 1);
+                      }}
+                      className="flex min-h-[42px] min-w-[78px] shrink-0 items-center justify-center gap-1 rounded-xl border border-[#C2410C]/40 bg-orange-50 px-3 text-sm font-bold text-[#C2410C] transition hover:bg-[#C2410C] hover:text-white"
+                    >
+                      Add +
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Sticky Bottom Bag CTA */}
@@ -490,7 +642,10 @@ export const GuestPage: React.FC = () => {
           <div className="mx-auto max-w-2xl">
             <button
               type="button"
-              onClick={() => setBagOpen(true)}
+              onClick={() => {
+                setPlaceError(null);
+                setBagOpen(true);
+              }}
               className="flex min-h-[52px] w-full items-center justify-between rounded-2xl bg-[#C2410C] px-5 text-white shadow-lg transition hover:bg-[#9A3412] active:scale-[0.99]"
             >
               <div className="flex items-center gap-2.5">
@@ -548,6 +703,13 @@ export const GuestPage: React.FC = () => {
             </div>
 
             <div className="thin-scroll flex-1 space-y-2.5 overflow-y-auto px-5 py-4">
+              {placeError && (
+                <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-800">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                  <span>{placeError}</span>
+                </div>
+              )}
+
               {bill.lineItems.map((line, idx) => {
                 const c = cart[idx];
                 return (
@@ -605,12 +767,12 @@ export const GuestPage: React.FC = () => {
                 </div>
                 {bill.serviceChargePaise > 0 && (
                   <div className="flex justify-between">
-                    <span>Service Charge ({state.pricing.serviceChargePercent}%)</span>
+                    <span>Service Charge ({data.pricing.serviceChargePercent}%)</span>
                     <span>{formatPaiseInr(bill.serviceChargePaise)}</span>
                   </div>
                 )}
                 <div className="flex justify-between">
-                  <span>GST ({state.pricing.foodGstPercent}%)</span>
+                  <span>GST ({data.pricing.foodGstPercent}%)</span>
                   <span>{formatPaiseInr(bill.totalGstPaise)}</span>
                 </div>
                 <div className="flex justify-between border-t border-stone-200 pt-2 text-base font-extrabold text-zinc-900">
@@ -623,10 +785,13 @@ export const GuestPage: React.FC = () => {
             <div className="border-t border-stone-200 p-4">
               <button
                 type="button"
-                onClick={handlePlaceOrder}
-                className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-[#C2410C] px-5 text-base font-bold text-white shadow-sm transition hover:bg-[#9A3412]"
+                disabled={placingOrder}
+                onClick={() => void handlePlaceOrder()}
+                className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-[#C2410C] px-5 text-base font-bold text-white shadow-sm transition hover:bg-[#9A3412] disabled:opacity-60"
               >
-                Place Order · {formatPaiseInr(bill.totalGrossPaise)}
+                {placingOrder
+                  ? 'Sending Order...'
+                  : `Place Order · ${formatPaiseInr(bill.totalGrossPaise)}`}
               </button>
             </div>
           </div>

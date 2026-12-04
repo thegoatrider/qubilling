@@ -3,7 +3,6 @@ import {
   Check,
   Download,
   Plus,
-  RotateCcw,
   Search,
   Trash2,
   Upload,
@@ -80,7 +79,6 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({ onNotify }) 
     deleteMenuItem,
     clearMenu,
     loadMenuItems,
-    restoreDefaultMenu,
   } = usePosStore();
 
   const [panel, setPanel] = useState<'none' | 'add' | 'bulk'>('none');
@@ -99,9 +97,7 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({ onNotify }) 
   const [draftMods, setDraftMods] = useState<DraftModifier[]>([]);
 
   // Bulk import state
-  const [csvText, setCsvText] = useState(
-    'Butter Chicken, 390, food, non-veg, Creamy tomato gravy with tandoori chicken\nPaneer Tikka Masala, 340, food, veg, Char-grilled cottage cheese in spiced gravy\nFresh Lime Soda, 120, beverage, veg, Sweet and salted sparkling lime\nGulab Jamun, 160, dessert, veg, Warm khoya dumplings in cardamom syrup'
-  );
+  const [csvText, setCsvText] = useState('');
   const [bulkError, setBulkError] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -239,19 +235,6 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({ onNotify }) 
           >
             <Upload className="h-3.5 w-3.5" />
             Load / Paste CSV
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              restoreDefaultMenu();
-              setConfirmClearAll(false);
-              onNotify('Restored default 20-item sample menu');
-            }}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 text-xs font-semibold text-stone-600 transition hover:border-stone-300 hover:bg-stone-50"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            Default 20
           </button>
 
           {confirmClearAll ? (

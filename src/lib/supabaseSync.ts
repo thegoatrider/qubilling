@@ -1,7 +1,5 @@
 import { supabase } from './supabaseClient';
 import {
-  createDefaultTables,
-  createSampleStockVariables,
   DEFAULT_PRINTER_SETTINGS,
   DEFAULT_RESTAURANT,
   type MenuItem,
@@ -9,17 +7,23 @@ import {
   type PaymentMode,
   type PersistedDemoState,
   type PrinterSettings,
+  type RestaurantProfile,
   type RestaurantTable,
   type StockSpendEntry,
   type StockVariable,
 } from '../data/seed';
-import { DEFAULT_PRICING_SETTINGS, type Station } from './pricing-tax-engine';
+import {
+  DEFAULT_PRICING_SETTINGS,
+  type PricingSettings,
+  type Station,
+} from './pricing-tax-engine';
 import { getLocalDateStamp, type LocalKotTicket } from './kot-router';
 import type { KotStatus } from './kot-state-derivation';
 
-function toOrderRow(o: OrderRecord) {
+function toOrderRow(ownerId: string, o: OrderRecord) {
   return {
     id: o.id,
+    owner_id: ownerId,
     order_number: o.orderNumber,
     invoice_number: o.invoiceNumber ?? null,
     slot_key: o.slotKey ?? null,
@@ -81,9 +85,10 @@ function fromOrderRow(r: Record<string, unknown>): OrderRecord {
   };
 }
 
-function toKotRow(k: LocalKotTicket) {
+function toKotRow(ownerId: string, k: LocalKotTicket) {
   return {
     id: k.id,
+    owner_id: ownerId,
     order_id: k.orderId,
     order_number: k.orderNumber,
     invoice_number: k.invoiceNumber ?? null,
@@ -123,9 +128,10 @@ function fromKotRow(r: Record<string, unknown>): LocalKotTicket {
   };
 }
 
-function toMenuRow(item: MenuItem, idx: number) {
+function toMenuRow(ownerId: string, item: MenuItem, idx: number) {
   return {
     id: item.id,
+    owner_id: ownerId,
     name: item.name,
     description: item.description,
     price_paise: item.pricePaise,
@@ -153,9 +159,10 @@ function fromMenuRow(r: Record<string, unknown>): MenuItem {
 const STOCK_VAR_CATEGORY = 'stock_variable';
 const STOCK_SPEND_CATEGORY = 'stock_spend';
 
-function toStockVariableRow(variable: StockVariable) {
+function toStockVariableRow(ownerId: string, variable: StockVariable) {
   return {
     id: variable.id,
+    owner_id: ownerId,
     name: variable.name,
     category: STOCK_VAR_CATEGORY,
     quantity: variable.entries.length,
@@ -166,9 +173,10 @@ function toStockVariableRow(variable: StockVariable) {
   };
 }
 
-function toStockSpendEntryRow(variableId: string, entry: StockSpendEntry) {
+function toStockSpendEntryRow(ownerId: string, variableId: string, entry: StockSpendEntry) {
   return {
     id: entry.id,
+    owner_id: ownerId,
     name: entry.note || '',
     category: STOCK_SPEND_CATEGORY,
     quantity: 1,
@@ -219,7 +227,7 @@ function parseStockVariablesFromRows(rows: Record<string, unknown>[]): StockVari
 }
 
 function normalizeTables(raw: unknown): RestaurantTable[] {
-  if (!Array.isArray(raw)) return createDefaultTables();
+  if (!Array.isArray(raw)) return [];
   const seen = new Set<number>();
   const cleaned: RestaurantTable[] = [];
   for (const item of raw) {
@@ -241,9 +249,10 @@ function normalizeTables(raw: unknown): RestaurantTable[] {
   return cleaned.sort((a, b) => a.number - b.number);
 }
 
-function toSettingsRow(state: PersistedDemoState) {
+function toSettingsRow(ownerId: string, state: PersistedDemoState) {
   return {
-    id: 'default',
+    id: ownerId,
+    owner_id: ownerId,
     name: state.restaurant.name,
     address: state.restaurant.address,
     gstin: state.restaurant.gstin,
@@ -263,24 +272,46 @@ function toSettingsRow(state: PersistedDemoState) {
 }
 
 /**
- * Loads the full POS state from Supabase. Returns null if the DB has not been seeded yet.
+ * Loads the authenticated restaurant owner's isolated POS state from Supabase.
+ * Returns null if this restaurant account has not been initialized yet.
  */
-export async function fetchFullStateFromSupabase(): Promise<PersistedDemoState | null> {
-  if (!supabase) return null;
+export async function fetchFullStateFromSupabase(
+  ownerId: string
+): Promise<PersistedDemoState | null> {
+  if (!supabase || !ownerId) return null;
 
   const [settingsRes, menuRes, invRes, ordersRes, kotsRes] = await Promise.all([
-    supabase.from('restaurant_settings').select('*').eq('id', 'default').maybeSingle(),
-    supabase.from('menu_items').select('*').order('sort_order', { ascending: true }),
-    supabase.from('inventory_items').select('*').order('updated_at', { ascending: false }).limit(1000),
-    supabase.from('orders').select('*').order('created_at', { ascending: false }).limit(1000),
-    supabase.from('kots').select('*').order('created_at', { ascending: true }).limit(1000),
+    supabase.from('restaurant_settings').select('*').eq('owner_id', ownerId).maybeSingle(),
+    supabase
+      .from('menu_items')
+      .select('*')
+      .eq('owner_id', ownerId)
+      .order('sort_order', { ascending: true }),
+    supabase
+      .from('inventory_items')
+      .select('*')
+      .eq('owner_id', ownerId)
+      .order('updated_at', { ascending: false })
+      .limit(1000),
+    supabase
+      .from('orders')
+      .select('*')
+      .eq('owner_id', ownerId)
+      .order('created_at', { ascending: false })
+      .limit(1000),
+    supabase
+      .from('kots')
+      .select('*')
+      .eq('owner_id', ownerId)
+      .order('created_at', { ascending: true })
+      .limit(1000),
   ]);
 
   if (settingsRes.error) {
     throw new Error(settingsRes.error.message);
   }
   if (!settingsRes.data) {
-    return null; // Fresh DB — needs initial seed
+    return null; // Brand-new restaurant account — initialize blank settings
   }
 
   const s = settingsRes.data as Record<string, unknown>;
@@ -288,10 +319,7 @@ export async function fetchFullStateFromSupabase(): Promise<PersistedDemoState |
     s.printer_settings && typeof s.printer_settings === 'object'
       ? ({ ...(s.printer_settings as Record<string, unknown>) } as Record<string, unknown>)
       : {};
-  const tables =
-    rawPrinterObj._tables !== undefined
-      ? normalizeTables(rawPrinterObj._tables)
-      : createDefaultTables();
+  const tables = normalizeTables(rawPrinterObj._tables);
   delete rawPrinterObj._tables;
   const printerPatch = rawPrinterObj as Partial<PrinterSettings>;
   const kotSeqRaw =
@@ -299,37 +327,13 @@ export async function fetchFullStateFromSupabase(): Promise<PersistedDemoState |
       ? (s.kot_seq as Partial<Record<Station, number>>)
       : {};
 
-  const rawInvRows = (invRes.data || []) as Record<string, unknown>[];
-  const hasStockVarRows = rawInvRows.some(
-    (r) => r.category === STOCK_VAR_CATEGORY || r.category === STOCK_SPEND_CATEGORY
-  );
-  const legacyInvRows = rawInvRows.filter(
-    (r) => r.category !== STOCK_VAR_CATEGORY && r.category !== STOCK_SPEND_CATEGORY
-  );
-
-  let stockVariables: StockVariable[];
-  if (!hasStockVarRows && legacyInvRows.length > 0) {
-    // One-time migration from legacy itemized inventory to variable-based stock spend
-    const migrated = createSampleStockVariables();
-    const legacyIds = legacyInvRows.map((r) => String(r.id));
-    await supabase.from('inventory_items').delete().in('id', legacyIds);
-    const seedRows = [
-      ...migrated.map(toStockVariableRow),
-      ...migrated.flatMap((v) => v.entries.map((e) => toStockSpendEntryRow(v.id, e))),
-    ];
-    await supabase.from('inventory_items').upsert(seedRows);
-    stockVariables = migrated;
-  } else {
-    stockVariables = parseStockVariablesFromRows(rawInvRows);
-  }
-
   return {
-    version: 1,
+    version: 2,
     dateStamp: String(s.date_stamp || getLocalDateStamp()),
     restaurant: {
       name: String(s.name || DEFAULT_RESTAURANT.name),
-      address: String(s.address || DEFAULT_RESTAURANT.address),
-      gstin: String(s.gstin || DEFAULT_RESTAURANT.gstin),
+      address: String(s.address || ''),
+      gstin: String(s.gstin || ''),
     },
     pricing: {
       foodGstPercent: Number(s.food_gst_percent ?? DEFAULT_PRICING_SETTINGS.foodGstPercent),
@@ -344,7 +348,9 @@ export async function fetchFullStateFromSupabase(): Promise<PersistedDemoState |
     },
     tables,
     menu: (menuRes.data || []).map((r) => fromMenuRow(r as Record<string, unknown>)),
-    stockVariables,
+    stockVariables: parseStockVariablesFromRows(
+      (invRes.data || []) as Record<string, unknown>[]
+    ),
     invoiceSeq: Number(s.invoice_seq || 0),
     orderSeq: Number(s.order_seq || 0),
     kotSeq: {
@@ -358,130 +364,175 @@ export async function fetchFullStateFromSupabase(): Promise<PersistedDemoState |
 }
 
 /**
- * Replaces the entire Supabase dataset with the provided state (used for initial seed & Reset Demo).
+ * Replaces the authenticated owner's dataset in Supabase (scoped strictly to ownerId).
  */
-export async function pushFullStateToSupabase(state: PersistedDemoState): Promise<void> {
-  if (!supabase) return;
+export async function pushFullStateToSupabase(
+  ownerId: string,
+  state: PersistedDemoState
+): Promise<void> {
+  if (!supabase || !ownerId) return;
 
-  // Clear child tables first (kots cascades from orders, delete explicitly for cleanliness)
-  await supabase.from('kots').delete().neq('id', '__none__');
-  await supabase.from('orders').delete().neq('id', '__none__');
-  await supabase.from('menu_items').delete().neq('id', '__none__');
-  await supabase.from('inventory_items').delete().neq('id', '__none__');
+  await supabase.from('kots').delete().eq('owner_id', ownerId);
+  await supabase.from('orders').delete().eq('owner_id', ownerId);
+  await supabase.from('menu_items').delete().eq('owner_id', ownerId);
+  await supabase.from('inventory_items').delete().eq('owner_id', ownerId);
 
-  await supabase.from('restaurant_settings').upsert(toSettingsRow(state));
+  const settingsRes = await supabase
+    .from('restaurant_settings')
+    .upsert(toSettingsRow(ownerId, state));
+  if (settingsRes.error) {
+    throw new Error(settingsRes.error.message);
+  }
 
   if (state.menu.length > 0) {
-    await supabase.from('menu_items').upsert(state.menu.map((m, i) => toMenuRow(m, i)));
+    await supabase
+      .from('menu_items')
+      .upsert(state.menu.map((m, i) => toMenuRow(ownerId, m, i)));
   }
   if (state.stockVariables.length > 0) {
     const rows = [
-      ...state.stockVariables.map(toStockVariableRow),
+      ...state.stockVariables.map((v) => toStockVariableRow(ownerId, v)),
       ...state.stockVariables.flatMap((v) =>
-        v.entries.map((entry) => toStockSpendEntryRow(v.id, entry))
+        v.entries.map((entry) => toStockSpendEntryRow(ownerId, v.id, entry))
       ),
     ];
     await supabase.from('inventory_items').upsert(rows);
   }
   if (state.orders.length > 0) {
-    await supabase.from('orders').upsert(state.orders.map(toOrderRow));
+    await supabase.from('orders').upsert(state.orders.map((o) => toOrderRow(ownerId, o)));
   }
   if (state.kots.length > 0) {
-    await supabase.from('kots').upsert(state.kots.map(toKotRow));
+    await supabase.from('kots').upsert(state.kots.map((k) => toKotRow(ownerId, k)));
   }
 }
 
-export async function syncSettingsToSupabase(state: PersistedDemoState): Promise<void> {
-  if (!supabase) return;
-  await supabase.from('restaurant_settings').upsert(toSettingsRow(state));
+export async function syncSettingsToSupabase(
+  ownerId: string,
+  state: PersistedDemoState
+): Promise<void> {
+  if (!supabase || !ownerId) return;
+  const { error } = await supabase
+    .from('restaurant_settings')
+    .upsert(toSettingsRow(ownerId, state));
+  if (error) throw new Error(error.message);
 }
 
 export async function syncOrderAndKotsToSupabase(
+  ownerId: string,
   state: PersistedDemoState,
   order: OrderRecord,
   kotsToUpsert: LocalKotTicket[] = []
 ): Promise<void> {
-  if (!supabase) return;
-  await supabase.from('restaurant_settings').upsert(toSettingsRow(state));
-  await supabase.from('orders').upsert(toOrderRow(order));
+  if (!supabase || !ownerId) return;
+  await supabase.from('restaurant_settings').upsert(toSettingsRow(ownerId, state));
+  await supabase.from('orders').upsert(toOrderRow(ownerId, order));
   if (kotsToUpsert.length > 0) {
-    await supabase.from('kots').upsert(kotsToUpsert.map(toKotRow));
+    await supabase.from('kots').upsert(kotsToUpsert.map((k) => toKotRow(ownerId, k)));
   }
 }
 
-export async function syncOrdersBatchToSupabase(orders: OrderRecord[]): Promise<void> {
-  if (!supabase || orders.length === 0) return;
-  await supabase.from('orders').upsert(orders.map(toOrderRow));
+export async function syncOrdersBatchToSupabase(
+  ownerId: string,
+  orders: OrderRecord[]
+): Promise<void> {
+  if (!supabase || !ownerId || orders.length === 0) return;
+  await supabase.from('orders').upsert(orders.map((o) => toOrderRow(ownerId, o)));
 }
 
-export async function syncKotToSupabase(kot: LocalKotTicket): Promise<void> {
-  if (!supabase) return;
-  await supabase.from('kots').upsert(toKotRow(kot));
+export async function syncKotToSupabase(
+  ownerId: string,
+  kot: LocalKotTicket
+): Promise<void> {
+  if (!supabase || !ownerId) return;
+  await supabase.from('kots').upsert(toKotRow(ownerId, kot));
 }
 
-export async function syncMenuReplaceToSupabase(menu: MenuItem[]): Promise<void> {
-  if (!supabase) return;
-  await supabase.from('menu_items').delete().neq('id', '__none__');
+export async function syncMenuReplaceToSupabase(
+  ownerId: string,
+  menu: MenuItem[]
+): Promise<void> {
+  if (!supabase || !ownerId) return;
+  await supabase.from('menu_items').delete().eq('owner_id', ownerId);
   if (menu.length > 0) {
-    await supabase.from('menu_items').upsert(menu.map((m, i) => toMenuRow(m, i)));
+    await supabase.from('menu_items').upsert(menu.map((m, i) => toMenuRow(ownerId, m, i)));
   }
 }
 
-export async function syncMenuItemUpsertToSupabase(item: MenuItem, sortOrder = 0): Promise<void> {
-  if (!supabase) return;
-  await supabase.from('menu_items').upsert(toMenuRow(item, sortOrder));
+export async function syncMenuItemUpsertToSupabase(
+  ownerId: string,
+  item: MenuItem,
+  sortOrder = 0
+): Promise<void> {
+  if (!supabase || !ownerId) return;
+  await supabase.from('menu_items').upsert(toMenuRow(ownerId, item, sortOrder));
 }
 
-export async function syncMenuItemDeleteToSupabase(menuItemId: string): Promise<void> {
-  if (!supabase) return;
-  await supabase.from('menu_items').delete().eq('id', menuItemId);
+export async function syncMenuItemDeleteToSupabase(
+  ownerId: string,
+  menuItemId: string
+): Promise<void> {
+  if (!supabase || !ownerId) return;
+  await supabase.from('menu_items').delete().eq('owner_id', ownerId).eq('id', menuItemId);
 }
 
 export async function syncStockVariableUpsertToSupabase(
+  ownerId: string,
   variable: StockVariable
 ): Promise<void> {
-  if (!supabase) return;
+  if (!supabase || !ownerId) return;
   const rows = [
-    toStockVariableRow(variable),
-    ...variable.entries.map((entry) => toStockSpendEntryRow(variable.id, entry)),
+    toStockVariableRow(ownerId, variable),
+    ...variable.entries.map((entry) => toStockSpendEntryRow(ownerId, variable.id, entry)),
   ];
   await supabase.from('inventory_items').upsert(rows);
 }
 
 export async function syncStockSpendEntryUpsertToSupabase(
+  ownerId: string,
   variable: StockVariable,
   entry: StockSpendEntry
 ): Promise<void> {
-  if (!supabase) return;
+  if (!supabase || !ownerId) return;
   await supabase
     .from('inventory_items')
-    .upsert([toStockVariableRow(variable), toStockSpendEntryRow(variable.id, entry)]);
+    .upsert([
+      toStockVariableRow(ownerId, variable),
+      toStockSpendEntryRow(ownerId, variable.id, entry),
+    ]);
 }
 
 export async function syncStockSpendEntryDeleteToSupabase(
+  ownerId: string,
   variable: StockVariable,
   entryId: string
 ): Promise<void> {
-  if (!supabase) return;
-  await supabase.from('inventory_items').delete().eq('id', entryId);
-  await supabase.from('inventory_items').upsert(toStockVariableRow(variable));
+  if (!supabase || !ownerId) return;
+  await supabase.from('inventory_items').delete().eq('owner_id', ownerId).eq('id', entryId);
+  await supabase.from('inventory_items').upsert(toStockVariableRow(ownerId, variable));
 }
 
-export async function syncStockVariableDeleteToSupabase(variableId: string): Promise<void> {
-  if (!supabase) return;
+export async function syncStockVariableDeleteToSupabase(
+  ownerId: string,
+  variableId: string
+): Promise<void> {
+  if (!supabase || !ownerId) return;
   await supabase
     .from('inventory_items')
     .delete()
+    .eq('owner_id', ownerId)
     .eq('category', STOCK_SPEND_CATEGORY)
     .eq('unit', variableId);
-  await supabase.from('inventory_items').delete().eq('id', variableId);
+  await supabase.from('inventory_items').delete().eq('owner_id', ownerId).eq('id', variableId);
 }
 
 /**
- * Subscribes to live Postgres Changes across all 5 tables so multiple devices stay synced in real time.
+ * Subscribes to live Postgres Changes scoped strictly to this restaurant owner's rows.
  */
-export function subscribeToSupabaseChanges(onRemoteChange: () => void): () => void {
-  if (!supabase) return () => {};
+export function subscribeToSupabaseChanges(
+  ownerId: string,
+  onRemoteChange: () => void
+): () => void {
+  if (!supabase || !ownerId) return () => {};
 
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   const trigger = () => {
@@ -491,13 +542,131 @@ export function subscribeToSupabaseChanges(onRemoteChange: () => void): () => vo
     }, 250);
   };
 
+  const filter = `owner_id=eq.${ownerId}`;
   const channel = supabase
-    .channel('qubilling_realtime_sync')
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'restaurant_settings' }, trigger)
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'menu_items' }, trigger)
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_items' }, trigger)
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, trigger)
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'kots' }, trigger)
+    .channel(`qubilling_realtime_${ownerId}`)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'restaurant_settings', filter }, trigger)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'menu_items', filter }, trigger)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_items', filter }, trigger)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'orders', filter }, trigger)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'kots', filter }, trigger)
+    .subscribe();
+
+  return () => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    void supabase?.removeChannel(channel);
+  };
+}
+
+// ============================================================================
+// PUBLIC GUEST QR ORDERING API (unauthenticated customers scanning table QR)
+// ============================================================================
+
+export interface PublicGuestRestaurantData {
+  ownerId: string;
+  restaurant: RestaurantProfile;
+  pricing: PricingSettings;
+  tables: RestaurantTable[];
+  menu: MenuItem[];
+  guestOrders: OrderRecord[];
+  kots: LocalKotTicket[];
+}
+
+export async function fetchGuestRestaurantData(
+  ownerId: string
+): Promise<PublicGuestRestaurantData | null> {
+  if (!supabase || !ownerId) return null;
+
+  const [settingsRes, menuRes, ordersRes, kotsRes] = await Promise.all([
+    supabase.from('restaurant_settings').select('*').eq('owner_id', ownerId).maybeSingle(),
+    supabase
+      .from('menu_items')
+      .select('*')
+      .eq('owner_id', ownerId)
+      .order('sort_order', { ascending: true }),
+    supabase
+      .from('orders')
+      .select('*')
+      .eq('owner_id', ownerId)
+      .eq('source', 'guest')
+      .order('created_at', { ascending: false })
+      .limit(50),
+    supabase
+      .from('kots')
+      .select('*')
+      .eq('owner_id', ownerId)
+      .order('created_at', { ascending: true })
+      .limit(100),
+  ]);
+
+  if (settingsRes.error) {
+    throw new Error(settingsRes.error.message);
+  }
+  if (!settingsRes.data) {
+    return null;
+  }
+
+  const s = settingsRes.data as Record<string, unknown>;
+  const rawPrinterObj =
+    s.printer_settings && typeof s.printer_settings === 'object'
+      ? (s.printer_settings as Record<string, unknown>)
+      : {};
+
+  return {
+    ownerId,
+    restaurant: {
+      name: String(s.name || DEFAULT_RESTAURANT.name),
+      address: String(s.address || ''),
+      gstin: String(s.gstin || ''),
+    },
+    pricing: {
+      foodGstPercent: Number(s.food_gst_percent ?? DEFAULT_PRICING_SETTINGS.foodGstPercent),
+      serviceChargePercent: Number(
+        s.service_charge_percent ?? DEFAULT_PRICING_SETTINGS.serviceChargePercent
+      ),
+      serviceChargeEnabled: Boolean(s.service_charge_enabled),
+    },
+    tables: normalizeTables(rawPrinterObj._tables),
+    menu: (menuRes.data || []).map((r) => fromMenuRow(r as Record<string, unknown>)),
+    guestOrders: (ordersRes.data || []).map((r) => fromOrderRow(r as Record<string, unknown>)),
+    kots: (kotsRes.data || []).map((r) => fromKotRow(r as Record<string, unknown>)),
+  };
+}
+
+export async function insertPublicGuestOrder(
+  ownerId: string,
+  order: OrderRecord
+): Promise<void> {
+  if (!supabase || !ownerId) {
+    throw new Error('Ordering service unavailable');
+  }
+  const { error } = await supabase.from('orders').insert(toOrderRow(ownerId, order));
+  if (error) {
+    throw new Error(error.message);
+  }
+}
+
+export function subscribeToGuestOrderUpdates(
+  ownerId: string,
+  onRemoteChange: () => void
+): () => void {
+  if (!supabase || !ownerId) return () => {};
+
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  const trigger = () => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      onRemoteChange();
+    }, 300);
+  };
+
+  const filter = `owner_id=eq.${ownerId}`;
+  const channel = supabase
+    .channel(`qubilling_guest_${ownerId}`)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'restaurant_settings', filter }, trigger)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'menu_items', filter }, trigger)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'orders', filter }, trigger)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'kots', filter }, trigger)
     .subscribe();
 
   return () => {

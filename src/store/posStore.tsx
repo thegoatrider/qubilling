@@ -32,11 +32,8 @@ import {
   syncStockVariableUpsertToSupabase,
 } from '../lib/supabaseSync';
 import {
-  createDefaultTables,
-  createInitialSeedState,
-  createSampleStockVariables,
+  createBlankState,
   DEFAULT_PRINTER_SETTINGS,
-  SAMPLE_MENU,
   type MenuItem,
   type OrderRecord,
   type PaymentMode,
@@ -48,51 +45,68 @@ import {
   type StockVariable,
 } from '../data/seed';
 
-const STORAGE_KEY = 'restro_pos_demo_state_v1';
-const CHANNEL_NAME = 'restro_pos_demo_sync_v1';
-const DIRTY_SYNC_KEY = 'restro_pos_pending_cloud_sync_v1';
+const LEGACY_DEMO_KEYS = [
+  'restro_pos_demo_state_v1',
+  'restro_pos_pending_cloud_sync_v1',
+];
 
-export type CloudSyncStatus = 'local_only' | 'connecting' | 'connected' | 'offline';
+function getStorageKey(ownerId: string): string {
+  return `qubilling_state_v2_${ownerId}`;
+}
 
-function loadState(): PersistedDemoState {
+function getChannelName(ownerId: string): string {
+  return `qubilling_sync_v2_${ownerId}`;
+}
+
+function getDirtyKey(ownerId: string): string {
+  return `qubilling_pending_sync_v2_${ownerId}`;
+}
+
+export type CloudSyncStatus = 'local_only' | 'connecting' | 'connected' | 'offline' | 'error';
+
+function purgeLegacyDemoStorage(): void {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    for (const k of LEGACY_DEMO_KEYS) {
+      localStorage.removeItem(k);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function loadState(ownerId: string, defaultRestaurantName?: string): PersistedDemoState {
+  purgeLegacyDemoStorage();
+  const key = getStorageKey(ownerId);
+  try {
+    const raw = localStorage.getItem(key);
     if (!raw) {
-      const seeded = createInitialSeedState();
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(seeded));
-      return seeded;
+      const blank = createBlankState(defaultRestaurantName);
+      localStorage.setItem(key, JSON.stringify(blank));
+      return blank;
     }
     const parsed = JSON.parse(raw) as PersistedDemoState;
-    if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.orders)) {
-      const seeded = createInitialSeedState();
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(seeded));
-      return seeded;
+    if (!parsed || parsed.version !== 2 || !Array.isArray(parsed.orders)) {
+      const blank = createBlankState(defaultRestaurantName);
+      localStorage.setItem(key, JSON.stringify(blank));
+      return blank;
     }
     parsed.printer = {
       ...DEFAULT_PRINTER_SETTINGS,
       ...(parsed.printer || {}),
     };
-    if (!Array.isArray(parsed.menu)) {
-      parsed.menu = SAMPLE_MENU.map((item) => ({
-        ...item,
-        modifiers: item.modifiers ? item.modifiers.map((m) => ({ ...m })) : undefined,
-      }));
-    }
-    if (!Array.isArray(parsed.tables)) {
-      parsed.tables = createDefaultTables();
-    }
-    if (!Array.isArray(parsed.stockVariables)) {
-      parsed.stockVariables = createSampleStockVariables();
-    }
+    if (!Array.isArray(parsed.menu)) parsed.menu = [];
+    if (!Array.isArray(parsed.tables)) parsed.tables = [];
+    if (!Array.isArray(parsed.stockVariables)) parsed.stockVariables = [];
+    if (!Array.isArray(parsed.kots)) parsed.kots = [];
     return parsed;
   } catch {
-    return createInitialSeedState();
+    return createBlankState(defaultRestaurantName);
   }
 }
 
-function saveState(state: PersistedDemoState): void {
+function saveState(ownerId: string, state: PersistedDemoState): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    localStorage.setItem(getStorageKey(ownerId), JSON.stringify(state));
   } catch {
     // Ignore storage quota errors in private browsing
   }
@@ -125,9 +139,11 @@ export interface CompletePosOrderParams {
 }
 
 export interface PosStoreContextValue {
+  ownerId: string;
   state: PersistedDemoState;
   isOnline: boolean;
   cloudStatus: CloudSyncStatus;
+  cloudError: string | null;
   hardwarePrinter: DirectPrinterState;
   connectUsbPrinter: () => Promise<boolean>;
   connectBluetoothPrinter: () => Promise<boolean>;
@@ -142,7 +158,6 @@ export interface PosStoreContextValue {
   deleteMenuItem: (menuItemId: string) => void;
   clearMenu: () => void;
   loadMenuItems: (items: Array<Omit<MenuItem, 'id'> & { id?: string }>, mode: 'replace' | 'append') => number;
-  restoreDefaultMenu: () => void;
   addTable: (params?: { number?: number; label?: string }) => RestaurantTable | null;
   deleteTable: (tableId: string) => void;
   addStockVariable: (name: string, initialSpendPaise?: number, note?: string) => StockVariable;
@@ -172,13 +187,18 @@ export interface PosStoreContextValue {
   advanceKotStatus: (kotId: string, nextStatus: KotStatus) => void;
   incrementKotReprint: (kotId: string) => void;
   getDerivedOrder: (order: OrderRecord) => DerivedOrderState;
-  resetDemo: () => void;
 }
 
 const PosStoreContext = createContext<PosStoreContextValue | null>(null);
 
-export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [state, setState] = useState<PersistedDemoState>(() => loadState());
+export const PosStoreProvider: React.FC<{
+  ownerId: string;
+  defaultRestaurantName?: string;
+  children: React.ReactNode;
+}> = ({ ownerId, defaultRestaurantName, children }) => {
+  const [state, setState] = useState<PersistedDemoState>(() =>
+    loadState(ownerId, defaultRestaurantName)
+  );
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -189,6 +209,7 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       ? 'offline'
       : 'connecting'
   );
+  const [cloudError, setCloudError] = useState<string | null>(null);
   const [hardwarePrinter, setHardwarePrinter] = useState<DirectPrinterState>(() =>
     directPrinter.getState()
   );
@@ -197,73 +218,91 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const inFlightWritesRef = useRef<number>(0);
 
   // Queue background Supabase write safely with offline fallback
-  const runCloudWrite = useCallback((task: () => Promise<void>) => {
-    if (!isSupabaseConfigured) return;
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      try {
-        localStorage.setItem(DIRTY_SYNC_KEY, '1');
-      } catch {
-        // ignore
-      }
-      setCloudStatus('offline');
-      return;
-    }
-    inFlightWritesRef.current += 1;
-    void task()
-      .then(() => {
-        setCloudStatus('connected');
-      })
-      .catch(() => {
+  const runCloudWrite = useCallback(
+    (task: () => Promise<void>) => {
+      if (!isSupabaseConfigured || !ownerId) return;
+      const dirtyKey = getDirtyKey(ownerId);
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
         try {
-          localStorage.setItem(DIRTY_SYNC_KEY, '1');
+          localStorage.setItem(dirtyKey, '1');
         } catch {
           // ignore
         }
-      })
-      .finally(() => {
-        inFlightWritesRef.current = Math.max(0, inFlightWritesRef.current - 1);
-      });
-  }, []);
+        setCloudStatus('offline');
+        return;
+      }
+      inFlightWritesRef.current += 1;
+      void task()
+        .then(() => {
+          setCloudStatus('connected');
+          setCloudError(null);
+        })
+        .catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : 'Cloud sync error';
+          setCloudError(msg);
+          setCloudStatus('error');
+          try {
+            localStorage.setItem(dirtyKey, '1');
+          } catch {
+            // ignore
+          }
+        })
+        .finally(() => {
+          inFlightWritesRef.current = Math.max(0, inFlightWritesRef.current - 1);
+        });
+    },
+    [ownerId]
+  );
 
-  // Hydrate & subscribe to Supabase Realtime on mount
+  // Hydrate & subscribe to Supabase Realtime scoped to this restaurant ownerId
   useEffect(() => {
-    if (!isSupabaseConfigured) return;
+    if (!isSupabaseConfigured || !ownerId) return;
     let cancelled = false;
+    const dirtyKey = getDirtyKey(ownerId);
 
     const hydrateFromCloud = async () => {
       if (inFlightWritesRef.current > 0) return;
       try {
-        // If offline changes were made earlier, push them first before pulling
-        const hasPendingOfflineWrites = localStorage.getItem(DIRTY_SYNC_KEY) === '1';
+        const hasPendingOfflineWrites = localStorage.getItem(dirtyKey) === '1';
         if (hasPendingOfflineWrites) {
-          const local = loadState();
-          await pushFullStateToSupabase(local);
-          localStorage.removeItem(DIRTY_SYNC_KEY);
-          if (!cancelled) setCloudStatus('connected');
+          const local = loadState(ownerId, defaultRestaurantName);
+          await pushFullStateToSupabase(ownerId, local);
+          localStorage.removeItem(dirtyKey);
+          if (!cancelled) {
+            setCloudStatus('connected');
+            setCloudError(null);
+          }
           return;
         }
 
-        const remote = await fetchFullStateFromSupabase();
+        const remote = await fetchFullStateFromSupabase(ownerId);
         if (cancelled) return;
         if (remote) {
-          saveState(remote);
+          saveState(ownerId, remote);
           setState(remote);
         } else {
-          // Brand-new Supabase DB: seed it with initial state
-          const initial = loadState();
-          await pushFullStateToSupabase(initial);
+          // Brand-new restaurant account: initialize completely blank workspace in Supabase
+          const blank = createBlankState(defaultRestaurantName);
+          await syncSettingsToSupabase(ownerId, blank);
+          saveState(ownerId, blank);
+          if (!cancelled) setState(blank);
         }
-        if (!cancelled) setCloudStatus('connected');
-      } catch {
         if (!cancelled) {
-          setCloudStatus(navigator.onLine ? 'connecting' : 'offline');
+          setCloudStatus('connected');
+          setCloudError(null);
+        }
+      } catch (err: unknown) {
+        if (!cancelled) {
+          const msg = err instanceof Error ? err.message : 'Unable to sync with database';
+          setCloudError(msg);
+          setCloudStatus(navigator.onLine ? 'error' : 'offline');
         }
       }
     };
 
     void hydrateFromCloud();
 
-    const unsubscribe = subscribeToSupabaseChanges(() => {
+    const unsubscribe = subscribeToSupabaseChanges(ownerId, () => {
       if (!cancelled && inFlightWritesRef.current === 0) {
         void hydrateFromCloud();
       }
@@ -279,7 +318,7 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       unsubscribe();
       window.removeEventListener('online', handleBackOnline);
     };
-  }, []);
+  }, [ownerId, defaultRestaurantName]);
 
   useEffect(() => {
     return directPrinter.subscribe(setHardwarePrinter);
@@ -309,12 +348,12 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     ]
   );
 
-  // Persist & broadcast helper (reads fresh localStorage before mutating to prevent stale cross-tab overwrites)
+  // Persist & broadcast helper scoped to this restaurant ownerId
   const commit = useCallback(
     <T,>(updater: (prev: PersistedDemoState) => { next: PersistedDemoState; result: T }): T => {
-      const latest = loadState();
+      const latest = loadState(ownerId, defaultRestaurantName);
       const { next, result } = updater(latest);
-      saveState(next);
+      saveState(ownerId, next);
       setState(next);
       try {
         channelRef.current?.postMessage({
@@ -327,13 +366,13 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
       return result;
     },
-    []
+    [ownerId, defaultRestaurantName]
   );
 
-  // Live cross-tab sync via BroadcastChannel + storage event fallback
+  // Live cross-tab sync via BroadcastChannel + storage event fallback (scoped by ownerId)
   useEffect(() => {
     if (typeof BroadcastChannel !== 'undefined') {
-      const ch = new BroadcastChannel(CHANNEL_NAME);
+      const ch = new BroadcastChannel(getChannelName(ownerId));
       channelRef.current = ch;
       ch.onmessage = (event) => {
         const msg = event.data;
@@ -346,11 +385,12 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         channelRef.current = null;
       };
     }
-  }, []);
+  }, [ownerId]);
 
   useEffect(() => {
+    const storageKey = getStorageKey(ownerId);
     const onStorage = (e: StorageEvent) => {
-      if (e.key === STORAGE_KEY && e.newValue) {
+      if (e.key === storageKey && e.newValue) {
         try {
           setState(JSON.parse(e.newValue));
         } catch {
@@ -375,7 +415,7 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
     };
-  }, []);
+  }, [ownerId]);
 
   const updateRestaurantName = useCallback(
     (name: string) => {
@@ -391,9 +431,9 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         };
         return { next, result: next };
       });
-      runCloudWrite(() => syncSettingsToSupabase(nextState));
+      runCloudWrite(() => syncSettingsToSupabase(ownerId, nextState));
     },
-    [commit, runCloudWrite]
+    [commit, runCloudWrite, ownerId]
   );
 
   const updateRestaurantProfile = useCallback(
@@ -410,9 +450,9 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         };
         return { next, result: next };
       });
-      runCloudWrite(() => syncSettingsToSupabase(nextState));
+      runCloudWrite(() => syncSettingsToSupabase(ownerId, nextState));
     },
-    [commit, runCloudWrite]
+    [commit, runCloudWrite, ownerId]
   );
 
   const updatePricingSettings = useCallback(
@@ -471,13 +511,13 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       });
 
       runCloudWrite(async () => {
-        await syncSettingsToSupabase(nextState);
+        await syncSettingsToSupabase(ownerId, nextState);
         if (updatedOrders.length > 0) {
-          await syncOrdersBatchToSupabase(updatedOrders);
+          await syncOrdersBatchToSupabase(ownerId, updatedOrders);
         }
       });
     },
-    [commit, runCloudWrite]
+    [commit, runCloudWrite, ownerId]
   );
 
   const updatePrinterSettings = useCallback(
@@ -492,9 +532,9 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         };
         return { next, result: next };
       });
-      runCloudWrite(() => syncSettingsToSupabase(nextState));
+      runCloudWrite(() => syncSettingsToSupabase(ownerId, nextState));
     },
-    [commit, runCloudWrite]
+    [commit, runCloudWrite, ownerId]
   );
 
   const addMenuItem = useCallback(
@@ -523,10 +563,10 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           result: nextItem,
         };
       });
-      runCloudWrite(() => syncMenuItemUpsertToSupabase(created, 0));
+      runCloudWrite(() => syncMenuItemUpsertToSupabase(ownerId, created, 0));
       return created;
     },
-    [commit, runCloudWrite]
+    [commit, runCloudWrite, ownerId]
   );
 
   const deleteMenuItem = useCallback(
@@ -538,9 +578,9 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         },
         result: undefined,
       }));
-      runCloudWrite(() => syncMenuItemDeleteToSupabase(menuItemId));
+      runCloudWrite(() => syncMenuItemDeleteToSupabase(ownerId, menuItemId));
     },
-    [commit, runCloudWrite]
+    [commit, runCloudWrite, ownerId]
   );
 
   const clearMenu = useCallback(() => {
@@ -551,8 +591,8 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       },
       result: undefined,
     }));
-    runCloudWrite(() => syncMenuReplaceToSupabase([]));
-  }, [commit, runCloudWrite]);
+    runCloudWrite(() => syncMenuReplaceToSupabase(ownerId, []));
+  }, [commit, runCloudWrite, ownerId]);
 
   const loadMenuItems = useCallback(
     (
@@ -589,28 +629,11 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           result: { count: normalized.length, finalMenu: nextMenu },
         };
       });
-      runCloudWrite(() => syncMenuReplaceToSupabase(finalMenu));
+      runCloudWrite(() => syncMenuReplaceToSupabase(ownerId, finalMenu));
       return count;
     },
-    [commit, runCloudWrite]
+    [commit, runCloudWrite, ownerId]
   );
-
-  const restoreDefaultMenu = useCallback(() => {
-    const restored = commit((prev) => {
-      const menu = SAMPLE_MENU.map((item) => ({
-        ...item,
-        modifiers: item.modifiers ? item.modifiers.map((m) => ({ ...m })) : undefined,
-      }));
-      return {
-        next: {
-          ...prev,
-          menu,
-        },
-        result: menu,
-      };
-    });
-    runCloudWrite(() => syncMenuReplaceToSupabase(restored));
-  }, [commit, runCloudWrite]);
 
   const addTable = useCallback(
     (params?: { number?: number; label?: string }) => {
@@ -641,11 +664,11 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         return { next, result: { nextState: next, created: createdTable as RestaurantTable | null } };
       });
       if (created) {
-        runCloudWrite(() => syncSettingsToSupabase(nextState));
+        runCloudWrite(() => syncSettingsToSupabase(ownerId, nextState));
       }
       return created;
     },
-    [commit, runCloudWrite]
+    [commit, runCloudWrite, ownerId]
   );
 
   const deleteTable = useCallback(
@@ -657,9 +680,9 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         };
         return { next, result: next };
       });
-      runCloudWrite(() => syncSettingsToSupabase(nextState));
+      runCloudWrite(() => syncSettingsToSupabase(ownerId, nextState));
     },
-    [commit, runCloudWrite]
+    [commit, runCloudWrite, ownerId]
   );
 
   const addStockVariable = useCallback(
@@ -694,10 +717,10 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           result: nextVar,
         };
       });
-      runCloudWrite(() => syncStockVariableUpsertToSupabase(created));
+      runCloudWrite(() => syncStockVariableUpsertToSupabase(ownerId, created));
       return created;
     },
-    [commit, runCloudWrite]
+    [commit, runCloudWrite, ownerId]
   );
 
   const addStockSpend = useCallback(
@@ -735,10 +758,12 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       });
 
       if (outcome) {
-        runCloudWrite(() => syncStockSpendEntryUpsertToSupabase(outcome.variable, outcome.entry));
+        runCloudWrite(() =>
+          syncStockSpendEntryUpsertToSupabase(ownerId, outcome.variable, outcome.entry)
+        );
       }
     },
-    [commit, runCloudWrite]
+    [commit, runCloudWrite, ownerId]
   );
 
   const deleteStockSpendEntry = useCallback(
@@ -766,10 +791,10 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         };
       });
       if (updatedVar) {
-        runCloudWrite(() => syncStockSpendEntryDeleteToSupabase(updatedVar, entryId));
+        runCloudWrite(() => syncStockSpendEntryDeleteToSupabase(ownerId, updatedVar, entryId));
       }
     },
-    [commit, runCloudWrite]
+    [commit, runCloudWrite, ownerId]
   );
 
   const deleteStockVariable = useCallback(
@@ -781,9 +806,9 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         },
         result: undefined,
       }));
-      runCloudWrite(() => syncStockVariableDeleteToSupabase(variableId));
+      runCloudWrite(() => syncStockVariableDeleteToSupabase(ownerId, variableId));
     },
-    [commit, runCloudWrite]
+    [commit, runCloudWrite, ownerId]
   );
 
   const saveOpenBill = useCallback(
@@ -908,10 +933,10 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
         return { next, result: { nextState: next, order, newKots } };
       });
-      runCloudWrite(() => syncOrderAndKotsToSupabase(nextState, order, newKots));
+      runCloudWrite(() => syncOrderAndKotsToSupabase(ownerId, nextState, order, newKots));
       return { order, newKots };
     },
-    [commit, runCloudWrite]
+    [commit, runCloudWrite, ownerId]
   );
 
   const completePosOrder = useCallback(
@@ -1006,10 +1031,10 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         const updatedKots = nextKots.filter((k) => k.orderId === orderId);
         return { next, result: { nextState: next, order: finalizedOrder, updatedKots } };
       });
-      runCloudWrite(() => syncOrderAndKotsToSupabase(nextState, order, updatedKots));
+      runCloudWrite(() => syncOrderAndKotsToSupabase(ownerId, nextState, order, updatedKots));
       return { order };
     },
-    [commit, runCloudWrite]
+    [commit, runCloudWrite, ownerId]
   );
 
   const voidOpenBill = useCallback(
@@ -1029,10 +1054,10 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         };
       });
       if (voided) {
-        runCloudWrite(() => syncOrdersBatchToSupabase([voided]));
+        runCloudWrite(() => syncOrdersBatchToSupabase(ownerId, [voided]));
       }
     },
-    [commit, runCloudWrite]
+    [commit, runCloudWrite, ownerId]
   );
 
   const createGuestOrder = useCallback(
@@ -1081,10 +1106,10 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
         return { next, result: { nextState: next, order } };
       });
-      runCloudWrite(() => syncOrderAndKotsToSupabase(nextState, order, []));
+      runCloudWrite(() => syncOrderAndKotsToSupabase(ownerId, nextState, order, []));
       return order;
     },
-    [commit, runCloudWrite]
+    [commit, runCloudWrite, ownerId]
   );
 
   const markGuestOrderPaid = useCallback(
@@ -1178,11 +1203,11 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       });
       if (!outcome) return null;
       runCloudWrite(() =>
-        syncOrderAndKotsToSupabase(outcome.nextState, outcome.order, outcome.kots)
+        syncOrderAndKotsToSupabase(ownerId, outcome.nextState, outcome.order, outcome.kots)
       );
       return { order: outcome.order, kots: outcome.kots };
     },
-    [commit, runCloudWrite]
+    [commit, runCloudWrite, ownerId]
   );
 
   const cancelPendingOrder = useCallback(
@@ -1202,10 +1227,10 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         };
       });
       if (cancelled) {
-        runCloudWrite(() => syncOrdersBatchToSupabase([cancelled]));
+        runCloudWrite(() => syncOrdersBatchToSupabase(ownerId, [cancelled]));
       }
     },
-    [commit, runCloudWrite]
+    [commit, runCloudWrite, ownerId]
   );
 
   const advanceKotStatus = useCallback(
@@ -1231,10 +1256,10 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         };
       });
       if (updatedKot) {
-        runCloudWrite(() => syncKotToSupabase(updatedKot));
+        runCloudWrite(() => syncKotToSupabase(ownerId, updatedKot));
       }
     },
-    [commit, runCloudWrite]
+    [commit, runCloudWrite, ownerId]
   );
 
   const incrementKotReprint = useCallback(
@@ -1252,10 +1277,10 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         };
       });
       if (updatedKot) {
-        runCloudWrite(() => syncKotToSupabase(updatedKot));
+        runCloudWrite(() => syncKotToSupabase(ownerId, updatedKot));
       }
     },
-    [commit, runCloudWrite]
+    [commit, runCloudWrite, ownerId]
   );
 
   const getDerivedOrder = useCallback(
@@ -1266,29 +1291,14 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [state.kots]
   );
 
-  const resetDemo = useCallback(() => {
-    const fresh = createInitialSeedState();
-    saveState(fresh);
-    setState(fresh);
-    try {
-      localStorage.removeItem(DIRTY_SYNC_KEY);
-      channelRef.current?.postMessage({
-        type: 'STATE_SYNC',
-        sender: tabIdRef.current,
-        state: fresh,
-      });
-    } catch {
-      // ignore
-    }
-    runCloudWrite(() => pushFullStateToSupabase(fresh));
-  }, [runCloudWrite]);
-
   return (
     <PosStoreContext.Provider
       value={{
+        ownerId,
         state,
         isOnline,
         cloudStatus,
+        cloudError,
         hardwarePrinter,
         connectUsbPrinter,
         connectBluetoothPrinter,
@@ -1303,7 +1313,6 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         deleteMenuItem,
         clearMenu,
         loadMenuItems,
-        restoreDefaultMenu,
         addTable,
         deleteTable,
         addStockVariable,
@@ -1319,7 +1328,6 @@ export const PosStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         advanceKotStatus,
         incrementKotReprint,
         getDerivedOrder,
-        resetDemo,
       }}
     >
       {children}

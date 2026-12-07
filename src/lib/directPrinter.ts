@@ -390,8 +390,8 @@ class DirectThermalPrinterManager {
           : undefined;
         const candidate =
           preferred ||
-          chars.find((c) => c.properties.write) ||
-          chars.find((c) => c.properties.writeWithoutResponse);
+          chars.find((c) => c.properties.writeWithoutResponse) ||
+          chars.find((c) => c.properties.write);
         if (candidate) {
           return { serviceUuid: service.uuid, char: candidate };
         }
@@ -675,19 +675,42 @@ class DirectThermalPrinterManager {
     }
 
     const writeChar = this.bleWriteChar;
-    const useWithResponse = Boolean(writeChar.properties.write);
+    const canWriteWithResponse = Boolean(writeChar.properties.write);
+    const canWriteWithoutResponse = Boolean(
+      writeChar.properties.writeWithoutResponse && writeChar.writeValueWithoutResponse
+    );
+    let preferWithoutResponse = canWriteWithoutResponse;
 
     for (let offset = 0; offset < bytes.length; offset += BLE_CHUNK_SIZE) {
       const chunk = bytes.slice(offset, offset + BLE_CHUNK_SIZE);
-      if (useWithResponse) {
-        await writeChar.writeValue(chunk);
-      } else if (writeChar.writeValueWithoutResponse) {
-        await writeChar.writeValueWithoutResponse(chunk);
-        if (offset + BLE_CHUNK_SIZE < bytes.length) {
-          await delay(BLE_CHUNK_DELAY_MS);
+      if (preferWithoutResponse && writeChar.writeValueWithoutResponse) {
+        try {
+          await writeChar.writeValueWithoutResponse(chunk);
+          if (offset + BLE_CHUNK_SIZE < bytes.length) {
+            await delay(BLE_CHUNK_DELAY_MS);
+          }
+        } catch (err) {
+          if (canWriteWithResponse) {
+            preferWithoutResponse = false;
+            await writeChar.writeValue(chunk);
+          } else {
+            throw err;
+          }
         }
       } else {
-        await writeChar.writeValue(chunk);
+        try {
+          await writeChar.writeValue(chunk);
+        } catch (err) {
+          if (canWriteWithoutResponse && writeChar.writeValueWithoutResponse) {
+            preferWithoutResponse = true;
+            await writeChar.writeValueWithoutResponse(chunk);
+            if (offset + BLE_CHUNK_SIZE < bytes.length) {
+              await delay(BLE_CHUNK_DELAY_MS);
+            }
+          } else {
+            throw err;
+          }
+        }
       }
     }
   }

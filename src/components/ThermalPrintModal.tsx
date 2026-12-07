@@ -30,7 +30,12 @@ export const ThermalPrintModal: React.FC<ThermalPrintModalProps> = ({
   onClose,
   onReprintKot,
 }) => {
-  const { state, hardwarePrinter, printJobsSilently } = usePosStore();
+  const {
+    state,
+    hardwarePrinter,
+    connectBluetoothPrinter,
+    printJobsSilently,
+  } = usePosStore();
   const paperWidth = state.printer.paperWidth;
   const paperLabel = paperWidth === 48 ? '80mm' : '58mm';
 
@@ -179,8 +184,24 @@ export const ThermalPrintModal: React.FC<ThermalPrintModalProps> = ({
           </div>
         </div>
 
-        {/* Footer Action: Single clean Print button */}
-        <div className="border-t border-stone-200 bg-white px-5 py-3.5">
+        {/* Footer Action: Direct Bluetooth connect + Print button */}
+        <div className="space-y-2 border-t border-stone-200 bg-white px-5 py-3.5">
+          {!hardwarePrinter.connected && hardwarePrinter.supportedBluetooth && currentJob && (
+            <button
+              type="button"
+              onClick={async () => {
+                const ok = await connectBluetoothPrinter();
+                if (ok) {
+                  const res = await printJobsSilently([currentJob]);
+                  if (res.printed) onClose();
+                }
+              }}
+              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-zinc-900 px-5 text-sm font-bold text-white shadow-xs transition hover:bg-zinc-800 active:scale-[0.99]"
+            >
+              <Printer className="h-4 w-4" />
+              Connect Bluetooth &amp; Print
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void handlePrint()}

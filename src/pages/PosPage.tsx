@@ -491,6 +491,13 @@ export const PosPage: React.FC = () => {
           setTimeout(() => setSilentPrintBanner(null), 4000);
           return;
         }
+        if (res.error) {
+          setSilentPrintBanner({
+            message: `Printer error: ${res.error}`,
+            previewPayload: payload,
+          });
+          setTimeout(() => setSilentPrintBanner(null), 6000);
+        }
       }
       setPrintPreview(payload);
     }
@@ -538,6 +545,13 @@ export const PosPage: React.FC = () => {
         });
         setTimeout(() => setSilentPrintBanner(null), 4500);
         return;
+      }
+      if (res.error) {
+        setSilentPrintBanner({
+          message: `Printer error: ${res.error}`,
+          previewPayload: payload,
+        });
+        setTimeout(() => setSilentPrintBanner(null), 6000);
       }
     }
 

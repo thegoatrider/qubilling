@@ -1490,7 +1490,7 @@ export const PosPage: React.FC = () => {
               )}
             </div>
           ) : (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 2xl:grid-cols-4">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3 2xl:grid-cols-4">
               {filteredMenu.map((item) => {
               const qty = itemCountInCart.get(item.id) || 0;
               const hasMods = Boolean(item.modifiers && item.modifiers.length > 0);
@@ -1516,7 +1516,7 @@ export const PosPage: React.FC = () => {
                       else addToCart(item, 1);
                     }
                   }}
-                  className={`group relative flex min-h-[228px] cursor-pointer flex-col justify-between rounded-2xl border p-3 text-left transition select-none sm:min-h-[248px] sm:p-3.5 ${
+                  className={`group relative flex min-h-[142px] cursor-pointer flex-col justify-between rounded-xl border p-2 text-left transition select-none sm:min-h-[224px] sm:rounded-2xl sm:p-3.5 ${
                     qty > 0
                       ? 'border-2 border-emerald-600 bg-emerald-50/75 shadow-sm ring-1 ring-emerald-600/20'
                       : 'border-stone-200/90 bg-white hover:border-stone-300 hover:shadow-md'
@@ -1532,16 +1532,16 @@ export const PosPage: React.FC = () => {
                       }}
                       title={`Remove ${item.name} from bill`}
                       aria-label={`Remove ${item.name} from bill`}
-                      className="absolute -top-2 -right-2 z-10 flex h-7 w-7 items-center justify-center rounded-lg bg-red-600 text-white shadow-sm transition hover:bg-red-700 active:scale-95"
+                      className="absolute -top-1.5 -right-1.5 z-10 flex h-6 w-6 items-center justify-center rounded-lg bg-red-600 text-white shadow-sm transition hover:bg-red-700 active:scale-95 sm:-top-2 sm:-right-2 sm:h-7 sm:w-7"
                     >
-                      <X className="h-4 w-4 stroke-[2.75]" />
+                      <X className="h-3.5 w-3.5 stroke-[2.75] sm:h-4 sm:w-4" />
                     </button>
                   )}
 
-                  {/* Large Visual Display Box */}
+                  {/* Visual Display Box */}
                   <div>
                     <div
-                      className={`relative flex h-28 w-full items-center justify-center rounded-xl border transition-transform group-hover:scale-[1.01] sm:h-32 ${
+                      className={`relative flex h-14 w-full items-center justify-center rounded-lg border transition-transform group-hover:scale-[1.01] sm:h-28 sm:rounded-xl ${
                         qty > 0
                           ? 'border-emerald-200 bg-white/90'
                           : visual.bgClass
@@ -1550,27 +1550,27 @@ export const PosPage: React.FC = () => {
                       {/* Veg / Non-Veg indicator */}
                       <span
                         title={item.isVeg ? 'Veg' : 'Non-Veg'}
-                        className={`absolute top-2 left-2 inline-flex h-4 w-4 items-center justify-center rounded-xs border bg-white ${
+                        className={`absolute top-1.5 left-1.5 inline-flex h-3.5 w-3.5 items-center justify-center rounded-xs border bg-white sm:top-2 sm:left-2 sm:h-4 sm:w-4 ${
                           item.isVeg ? 'border-emerald-600' : 'border-red-600'
                         }`}
                       >
                         <span
-                          className={`h-2 w-2 rounded-full ${
+                          className={`h-1.5 w-1.5 rounded-full sm:h-2 sm:w-2 ${
                             item.isVeg ? 'bg-emerald-600' : 'bg-red-600'
                           }`}
                         />
                       </span>
 
                       {/* Station tag */}
-                      <span className="absolute top-2 right-2 rounded-md bg-white/90 px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-stone-500 uppercase shadow-2xs">
+                      <span className="absolute top-1.5 right-1.5 rounded-md bg-white/90 px-1 py-0.5 text-[8px] font-bold tracking-wider text-stone-500 uppercase shadow-2xs sm:top-2 sm:right-2 sm:px-1.5 sm:text-[10px]">
                         {item.station}
                       </span>
 
-                      {/* Large Item Visual */}
+                      {/* Item Visual */}
                       <span
                         role="img"
                         aria-label={item.name}
-                        className="text-5xl leading-none drop-shadow-xs transition-transform duration-150 group-hover:scale-110 sm:text-6xl"
+                        className="text-2xl leading-none drop-shadow-xs transition-transform duration-150 group-hover:scale-110 sm:text-5xl"
                       >
                         {visual.icon}
                       </span>
@@ -1583,9 +1583,9 @@ export const PosPage: React.FC = () => {
                             e.stopPropagation();
                             setCustomizingItem(item);
                           }}
-                          className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-lg bg-white/95 px-2 py-0.5 text-[11px] font-bold text-stone-700 shadow-2xs ring-1 ring-stone-200 transition hover:bg-orange-50 hover:text-[#C2410C]"
+                          className="absolute right-1 bottom-1 inline-flex items-center gap-0.5 rounded-md bg-white/95 px-1.5 py-0.5 text-[9px] font-bold text-stone-700 shadow-2xs ring-1 ring-stone-200 transition hover:bg-orange-50 hover:text-[#C2410C] sm:right-2 sm:bottom-2 sm:gap-1 sm:rounded-lg sm:px-2 sm:text-[11px]"
                         >
-                          <SlidersHorizontal className="h-3 w-3" />
+                          <SlidersHorizontal className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
                           {hasHalf && item.halfPricePaise != null
                             ? `Half ${formatPaiseInr(item.halfPricePaise, true)}`
                             : 'Options'}
@@ -1593,37 +1593,37 @@ export const PosPage: React.FC = () => {
                       )}
                     </div>
 
-                    {/* Large, Clear Item Name */}
-                    <h3 className="mt-2.5 line-clamp-2 text-center text-[15px] font-extrabold leading-snug text-zinc-900 transition-colors group-hover:text-[#C2410C] sm:text-base">
+                    {/* Clear Item Name */}
+                    <h3 className="mt-1.5 line-clamp-2 text-center text-xs font-extrabold leading-tight text-zinc-900 transition-colors group-hover:text-[#C2410C] sm:mt-2.5 sm:text-base sm:leading-snug">
                       {item.name}
                     </h3>
                   </div>
 
                   {/* Bottom Bar: Qty Stepper / Count + Highlighted Price Pill */}
-                  <div className="mt-3 flex items-center justify-between gap-2 pt-1">
+                  <div className="mt-1.5 flex items-center justify-between gap-1.5 pt-0.5 sm:mt-3 sm:gap-2 sm:pt-1">
                     {qty > 0 ? (
                       <div
                         onClick={(e) => e.stopPropagation()}
-                        className="inline-flex h-9 items-center rounded-xl bg-emerald-600 p-0.5 text-white shadow-xs"
+                        className="inline-flex h-7 items-center rounded-lg bg-emerald-600 p-0.5 text-white shadow-xs sm:h-9 sm:rounded-xl"
                       >
                         <button
                           type="button"
                           onClick={() => adjustMenuItemQtyInline(item, -1)}
-                          className="flex h-8 w-8 items-center justify-center rounded-lg transition hover:bg-white/15 active:scale-95"
+                          className="flex h-6 w-6 items-center justify-center rounded-md transition hover:bg-white/15 active:scale-95 sm:h-8 sm:w-8 sm:rounded-lg"
                           aria-label={`Decrease quantity of ${item.name}`}
                         >
-                          <Minus className="h-4 w-4 stroke-[2.5]" />
+                          <Minus className="h-3.5 w-3.5 stroke-[2.5] sm:h-4 sm:w-4" />
                         </button>
-                        <span className="min-w-[26px] text-center text-sm font-extrabold tabular-nums">
+                        <span className="min-w-[20px] text-center text-xs font-extrabold tabular-nums sm:min-w-[26px] sm:text-sm">
                           {qty}
                         </span>
                         <button
                           type="button"
                           onClick={() => adjustMenuItemQtyInline(item, 1)}
-                          className="flex h-8 w-8 items-center justify-center rounded-lg transition hover:bg-white/15 active:scale-95"
+                          className="flex h-6 w-6 items-center justify-center rounded-md transition hover:bg-white/15 active:scale-95 sm:h-8 sm:w-8 sm:rounded-lg"
                           aria-label={`Increase quantity of ${item.name}`}
                         >
-                          <Plus className="h-4 w-4 stroke-[2.5]" />
+                          <Plus className="h-3.5 w-3.5 stroke-[2.5] sm:h-4 sm:w-4" />
                         </button>
                       </div>
                     ) : (
@@ -1635,7 +1635,7 @@ export const PosPage: React.FC = () => {
                           else adjustMenuItemQtyInline(item, 1);
                         }}
                         title="Add item"
-                        className="inline-flex h-9 min-w-[42px] items-center justify-center rounded-xl border border-stone-300 bg-stone-50 px-2.5 text-sm font-bold text-stone-600 tabular-nums transition hover:border-[#C2410C] hover:bg-orange-50 hover:text-[#C2410C] active:scale-95"
+                        className="inline-flex h-7 min-w-[32px] items-center justify-center rounded-lg border border-stone-300 bg-stone-50 px-2 text-xs font-bold text-stone-600 tabular-nums transition hover:border-[#C2410C] hover:bg-orange-50 hover:text-[#C2410C] active:scale-95 sm:h-9 sm:min-w-[42px] sm:rounded-xl sm:px-2.5 sm:text-sm"
                         aria-label={`Quick add ${item.name}`}
                       >
                         0
@@ -1643,7 +1643,7 @@ export const PosPage: React.FC = () => {
                     )}
 
                     <span
-                      className={`rounded-xl border border-dashed px-2.5 py-1 text-base font-extrabold tabular-nums ${
+                      className={`rounded-lg border border-dashed px-2 py-0.5 text-xs font-extrabold tabular-nums sm:rounded-xl sm:px-2.5 sm:py-1 sm:text-base ${
                         qty > 0
                           ? 'border-emerald-400 bg-white text-emerald-900'
                           : 'border-stone-300 bg-stone-50 text-zinc-900'

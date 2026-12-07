@@ -683,7 +683,8 @@ class DirectThermalPrinterManager {
     const canWriteWithoutResponse = Boolean(
       writeChar.properties.writeWithoutResponse && writeChar.writeValueWithoutResponse
     );
-    let preferWithoutResponse = canWriteWithoutResponse;
+    // Prefer hardware-ACKed writeValue (with response) when supported so packets are never dropped
+    let preferWithoutResponse = !canWriteWithResponse && canWriteWithoutResponse;
 
     for (let offset = 0; offset < bytes.length; offset += BLE_CHUNK_SIZE) {
       const chunk = bytes.slice(offset, offset + BLE_CHUNK_SIZE);

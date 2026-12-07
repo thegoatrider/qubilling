@@ -164,7 +164,9 @@ export interface PosStoreContextValue {
   connectBluetoothPrinter: () => Promise<boolean>;
   connectSerialPrinter: () => Promise<boolean>;
   disconnectHardwarePrinter: () => Promise<void>;
-  printJobsSilently: (jobs: StructuredPrintJobData[]) => Promise<{ printed: boolean; error?: string }>;
+  printJobsSilently: (
+    jobs: StructuredPrintJobData[]
+  ) => Promise<{ printed: boolean; deviceName?: string; error?: string }>;
   updateRestaurantName: (name: string) => void;
   updateRestaurantProfile: (patch: Partial<RestaurantProfile>) => void;
   updatePricingSettings: (patch: Partial<PricingSettings>) => void;

@@ -82,12 +82,15 @@ export const AdminPage: React.FC = () => {
   );
 
   const handlePrintTestSlip = async (printerLabel: string) => {
-    if (hardwarePrinter.connected || hardwarePrinter.transport === 'bluetooth') {
+    if (hardwarePrinter.connected || hardwarePrinter.transport !== null || hardwarePrinter.savedPrinter !== null) {
       const res = await printJobsSilently([
-        buildTestSlipPrintJob(state.restaurant, hardwarePrinter.deviceName || printerLabel),
+        buildTestSlipPrintJob(
+          state.restaurant,
+          hardwarePrinter.deviceName || hardwarePrinter.savedPrinter?.deviceName || printerLabel
+        ),
       ]);
       if (res.printed) {
-        showToast(`Test slip printed directly to ${hardwarePrinter.deviceName}`);
+        showToast(`Test slip printed directly to ${res.deviceName || hardwarePrinter.deviceName}`);
         return;
       }
     }
@@ -455,6 +458,8 @@ export const AdminPage: React.FC = () => {
               <p className="text-xs text-stone-500">
                 {hardwarePrinter.connected
                   ? `Connected: ${hardwarePrinter.deviceName}`
+                  : hardwarePrinter.savedPrinter
+                  ? `Saved: ${hardwarePrinter.savedPrinter.deviceName} (auto-connects on print)`
                   : 'Connect a USB or Bluetooth printer'}
               </p>
             </div>
@@ -494,7 +499,7 @@ export const AdminPage: React.FC = () => {
               Test Print
             </button>
 
-            {hardwarePrinter.connected && (
+            {(hardwarePrinter.connected || hardwarePrinter.savedPrinter) && (
               <button
                 type="button"
                 onClick={async () => {

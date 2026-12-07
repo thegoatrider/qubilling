@@ -33,7 +33,9 @@ export const ThermalPrintModal: React.FC<ThermalPrintModalProps> = ({
   const {
     state,
     hardwarePrinter,
+    connectUsbPrinter,
     connectBluetoothPrinter,
+    connectSerialPrinter,
     printJobsSilently,
   } = usePosStore();
   const paperWidth = state.printer.paperWidth;
@@ -75,7 +77,8 @@ export const ThermalPrintModal: React.FC<ThermalPrintModalProps> = ({
     if (
       state.printer.autoPrint &&
       !hardwarePrinter.connected &&
-      hardwarePrinter.transport !== 'bluetooth' &&
+      hardwarePrinter.transport === null &&
+      !hardwarePrinter.savedPrinter &&
       !autoPrintedRef.current &&
       asciiText
     ) {
@@ -83,7 +86,13 @@ export const ThermalPrintModal: React.FC<ThermalPrintModalProps> = ({
       const t = setTimeout(() => window.print(), 180);
       return () => clearTimeout(t);
     }
-  }, [state.printer.autoPrint, hardwarePrinter.connected, hardwarePrinter.transport, asciiText]);
+  }, [
+    state.printer.autoPrint,
+    hardwarePrinter.connected,
+    hardwarePrinter.transport,
+    hardwarePrinter.savedPrinter,
+    asciiText,
+  ]);
 
   const handlePrint = async () => {
     if (currentJob?.type === 'kot_ticket' && state.printer.kotBuzzer) {
@@ -92,7 +101,12 @@ export const ThermalPrintModal: React.FC<ThermalPrintModalProps> = ({
     if (selectedKot && onReprintKot) {
       onReprintKot(selectedKot.id);
     }
-    if ((hardwarePrinter.connected || hardwarePrinter.transport === 'bluetooth') && currentJob) {
+    if (
+      (hardwarePrinter.connected ||
+        hardwarePrinter.transport !== null ||
+        hardwarePrinter.savedPrinter !== null) &&
+      currentJob
+    ) {
       const res = await printJobsSilently([currentJob]);
       if (res.printed) {
         onClose();
@@ -184,24 +198,41 @@ export const ThermalPrintModal: React.FC<ThermalPrintModalProps> = ({
           </div>
         </div>
 
-        {/* Footer Action: Direct Bluetooth connect + Print button */}
+        {/* Footer Action: Direct printer connect/reconnect + Print button */}
         <div className="space-y-2 border-t border-stone-200 bg-white px-5 py-3.5">
-          {!hardwarePrinter.connected && hardwarePrinter.supportedBluetooth && currentJob && (
-            <button
-              type="button"
-              onClick={async () => {
-                const ok = await connectBluetoothPrinter();
-                if (ok) {
-                  const res = await printJobsSilently([currentJob]);
-                  if (res.printed) onClose();
-                }
-              }}
-              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-zinc-900 px-5 text-sm font-bold text-white shadow-xs transition hover:bg-zinc-800 active:scale-[0.99]"
-            >
-              <Printer className="h-4 w-4" />
-              Connect Bluetooth &amp; Print
-            </button>
-          )}
+          {!hardwarePrinter.connected &&
+            currentJob &&
+            (hardwarePrinter.savedPrinter || hardwarePrinter.supportedBluetooth) && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const saved = hardwarePrinter.savedPrinter;
+                  if (saved) {
+                    const retryRes = await printJobsSilently([currentJob]);
+                    if (retryRes.printed) {
+                      onClose();
+                      return;
+                    }
+                  }
+                  const ok =
+                    saved?.transport === 'usb'
+                      ? await connectUsbPrinter()
+                      : saved?.transport === 'serial'
+                      ? await connectSerialPrinter()
+                      : await connectBluetoothPrinter();
+                  if (ok) {
+                    const res = await printJobsSilently([currentJob]);
+                    if (res.printed) onClose();
+                  }
+                }}
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-zinc-900 px-5 text-sm font-bold text-white shadow-xs transition hover:bg-zinc-800 active:scale-[0.99]"
+              >
+                <Printer className="h-4 w-4" />
+                {hardwarePrinter.savedPrinter
+                  ? `Reconnect ${hardwarePrinter.savedPrinter.deviceName} & Print`
+                  : 'Connect Bluetooth & Print'}
+              </button>
+            )}
           <button
             type="button"
             onClick={() => void handlePrint()}

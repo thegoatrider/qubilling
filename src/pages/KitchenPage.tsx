@@ -102,12 +102,14 @@ export const KitchenPage: React.FC = () => {
     if (state.printer.kotBuzzer) {
       playKotPrintSound();
     }
-    if (hardwarePrinter.connected || hardwarePrinter.transport === 'bluetooth') {
-      incrementKotReprint(ticket.id);
+    if (hardwarePrinter.connected || hardwarePrinter.transport !== null || hardwarePrinter.savedPrinter !== null) {
       const updated = { ...ticket, reprintCount: (ticket.reprintCount || 0) + 1 };
       const res = await printJobsSilently([buildKotPrintJob(state.restaurant, updated)]);
       if (res.printed) {
-        setPrintToast(`Reprinted ${ticket.kotNumber} directly to ${hardwarePrinter.deviceName}`);
+        incrementKotReprint(ticket.id);
+        const printerLabel =
+          res.deviceName || hardwarePrinter.deviceName || hardwarePrinter.savedPrinter?.deviceName || 'Thermal Printer';
+        setPrintToast(`Reprinted ${ticket.kotNumber} directly to ${printerLabel}`);
         setTimeout(() => setPrintToast(null), 3000);
         return;
       }

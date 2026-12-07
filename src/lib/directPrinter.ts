@@ -47,7 +47,7 @@ interface WebUsbDevice {
 interface WebUsbNavigator {
   getDevices(): Promise<WebUsbDevice[]>;
   requestDevice(options: { filters: Array<Record<string, number>> }): Promise<WebUsbDevice>;
-  addEventListener(type: 'disconnect', listener: (ev: { device: WebUsbDevice }) => void): void;
+  addEventListener(type: 'connect' | 'disconnect', listener: (ev: { device: WebUsbDevice }) => void): void;
 }
 
 interface WebBluetoothCharacteristic {
@@ -114,11 +114,62 @@ const BLE_THERMAL_PRINTER_SERVICES = [
 ];
 
 const LAST_BLE_DEVICE_ID_KEY = 'qubilling_last_ble_printer_id_v1';
+const LAST_PRINTER_META_KEY = 'qubilling_last_printer_meta_v1';
 const BLE_KEEPALIVE_INTERVAL_MS = 8_000;
 const BLE_CHUNK_SIZE = 20;
 const BLE_CHUNK_DELAY_MS = 50;
-const BLE_RECONNECT_INITIAL_DELAY_MS = 800;
-const BLE_RECONNECT_DELAYS_MS = [800, 1500, 2500, 4000, 6000];
+const BLE_RECONNECT_INITIAL_DELAY_MS = 600;
+const BLE_RECONNECT_DELAYS_MS = [500, 1200, 2500];
+
+export interface SavedPrinterMeta {
+  transport: Exclude<DirectTransport, null>;
+  deviceName: string;
+  bleDeviceId?: string;
+  usbVendorId?: number;
+  usbProductId?: number;
+}
+
+function loadSavedPrinterMeta(): SavedPrinterMeta | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(LAST_PRINTER_META_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedPrinterMeta>;
+    if (
+      parsed &&
+      (parsed.transport === 'usb' || parsed.transport === 'bluetooth' || parsed.transport === 'serial') &&
+      typeof parsed.deviceName === 'string' &&
+      parsed.deviceName.trim().length > 0
+    ) {
+      return parsed as SavedPrinterMeta;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function savePrinterMeta(meta: SavedPrinterMeta): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(LAST_PRINTER_META_KEY, JSON.stringify(meta));
+    if (meta.transport === 'bluetooth' && meta.bleDeviceId) {
+      localStorage.setItem(LAST_BLE_DEVICE_ID_KEY, meta.bleDeviceId);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearSavedPrinterMeta(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.removeItem(LAST_PRINTER_META_KEY);
+    localStorage.removeItem(LAST_BLE_DEVICE_ID_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -133,6 +184,7 @@ export interface DirectPrinterState {
   connected: boolean;
   transport: DirectTransport;
   deviceName: string | null;
+  savedPrinter: SavedPrinterMeta | null;
   lastError: string | null;
 }
 
@@ -173,6 +225,7 @@ class DirectThermalPrinterManager {
   private bleReconnectPromise: Promise<boolean> | null = null;
   private bleReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private bleKeepAliveTimer: ReturnType<typeof setInterval> | null = null;
+  private autoReconnectPromise: Promise<boolean> | null = null;
   private manualDisconnect = false;
 
   private serialPort: WebSerialPort | null = null;
@@ -182,27 +235,34 @@ class DirectThermalPrinterManager {
   private writeQueue: Promise<void> = Promise.resolve();
   private listeners = new Set<Listener>();
 
-  private state: DirectPrinterState = {
-    supportedUsb: Boolean(getUsb()),
-    supportedBluetooth: Boolean(getBluetooth()),
-    supportedSerial: Boolean(getSerial()),
-    connected: false,
-    transport: null,
-    deviceName: null,
-    lastError: null,
-  };
+  private state: DirectPrinterState = (() => {
+    const saved = loadSavedPrinterMeta();
+    return {
+      supportedUsb: Boolean(getUsb()),
+      supportedBluetooth: Boolean(getBluetooth()),
+      supportedSerial: Boolean(getSerial()),
+      connected: false,
+      transport: saved?.transport ?? null,
+      deviceName: saved?.deviceName ?? null,
+      savedPrinter: saved,
+      lastError: null,
+    };
+  })();
 
   constructor() {
     const usb = getUsb();
     if (usb) {
+      usb.addEventListener('connect', () => {
+        if (!this.manualDisconnect && !this.state.connected) {
+          void this.tryAutoReconnect(this.serialBaudRate);
+        }
+      });
       usb.addEventListener('disconnect', (ev) => {
         if (this.usbDevice && ev.device === this.usbDevice) {
           this.usbDevice = null;
           this.updateState({
             connected: false,
-            transport: null,
-            deviceName: null,
-            lastError: 'USB printer disconnected',
+            lastError: 'USB printer disconnected — will reconnect when plugged back in',
           });
         }
       });
@@ -310,10 +370,19 @@ class DirectThermalPrinterManager {
       [device.manufacturerName, device.productName].filter(Boolean).join(' ').trim() ||
       `USB Printer (${device.vendorId.toString(16)}:${device.productId.toString(16)})`;
 
+    const savedMeta: SavedPrinterMeta = {
+      transport: 'usb',
+      deviceName: label,
+      usbVendorId: device.vendorId,
+      usbProductId: device.productId,
+    };
+    savePrinterMeta(savedMeta);
+
     this.updateState({
       connected: true,
       transport: 'usb',
       deviceName: label,
+      savedPrinter: savedMeta,
       lastError: null,
     });
   }
@@ -332,10 +401,19 @@ class DirectThermalPrinterManager {
         ? `Thermal Printer (${info.usbVendorId.toString(16)}:${info.usbProductId.toString(16)})`
         : 'Thermal Printer (COM)';
 
+    const savedMeta: SavedPrinterMeta = {
+      transport: 'serial',
+      deviceName: label,
+      usbVendorId: info?.usbVendorId,
+      usbProductId: info?.usbProductId,
+    };
+    savePrinterMeta(savedMeta);
+
     this.updateState({
       connected: true,
       transport: 'serial',
       deviceName: label,
+      savedPrinter: savedMeta,
       lastError: null,
     });
   }
@@ -407,55 +485,72 @@ class DirectThermalPrinterManager {
     throw new Error('No printable Bluetooth channel found on this device.');
   }
 
+  private attachBleDisconnectListener(device: WebBluetoothDevice) {
+    if (this.bleListenerAttached.has(device)) return;
+    this.bleListenerAttached.add(device);
+    device.addEventListener('gattserverdisconnected', () => {
+      if (this.manualDisconnect || this.bleDevice !== device) return;
+      this.bleWriteChar = null;
+      this.updateState({
+        connected: false,
+        lastError: 'Bluetooth printer disconnected — reconnecting...',
+      });
+      this.scheduleBleReconnect();
+    });
+  }
+
   private async openBleDevice(device: WebBluetoothDevice): Promise<void> {
     if (!device.gatt) {
       throw new Error('Selected Bluetooth device does not support direct printing.');
     }
 
+    this.bleDevice = device;
+    this.attachBleDisconnectListener(device);
+
     const server = device.gatt.connected ? device.gatt : await device.gatt.connect();
     const { serviceUuid, char } = await this.discoverBleWritableChar(server);
 
-    if (!this.bleListenerAttached.has(device)) {
-      this.bleListenerAttached.add(device);
-      device.addEventListener('gattserverdisconnected', () => {
-        if (this.manualDisconnect || this.bleDevice !== device) return;
-        this.bleWriteChar = null;
-        this.updateState({
-          connected: false,
-          lastError: 'Bluetooth printer disconnected — reconnecting...',
-        });
-        this.scheduleBleReconnect();
-      });
-    }
-
-    this.bleDevice = device;
     this.bleWriteChar = char;
     this.blePreferredServiceUuid = serviceUuid;
     this.blePreferredCharUuid = char.uuid;
 
-    try {
-      localStorage.setItem(LAST_BLE_DEVICE_ID_KEY, device.id);
-    } catch {
-      // ignore storage errors
-    }
+    const label = device.name || 'Bluetooth Thermal Printer';
+    const savedMeta: SavedPrinterMeta = {
+      transport: 'bluetooth',
+      deviceName: label,
+      bleDeviceId: device.id,
+    };
+    savePrinterMeta(savedMeta);
 
     this.updateState({
       connected: true,
       transport: 'bluetooth',
-      deviceName: device.name || 'Bluetooth Thermal Printer',
+      deviceName: label,
+      savedPrinter: savedMeta,
       lastError: null,
     });
     this.startBleKeepAlive();
   }
 
-  private async reconnectBle(): Promise<boolean> {
+  private async reconnectBle(force = false): Promise<boolean> {
     if (this.manualDisconnect || !this.bleDevice) return false;
-    if (this.bleDevice.gatt?.connected && this.bleWriteChar) return true;
+    if (!force && this.bleDevice.gatt?.connected && this.bleWriteChar) return true;
     if (this.bleReconnectPromise) return this.bleReconnectPromise;
 
     this.bleReconnectPromise = (async () => {
       const device = this.bleDevice;
       if (!device || this.manualDisconnect) return false;
+
+      if (force) {
+        this.bleWriteChar = null;
+        try {
+          if (device.gatt?.connected) {
+            device.gatt.disconnect();
+          }
+        } catch {
+          // ignore
+        }
+      }
 
       for (let attempt = 0; attempt < BLE_RECONNECT_DELAYS_MS.length; attempt++) {
         if (this.manualDisconnect || this.bleDevice !== device) return false;
@@ -493,54 +588,119 @@ class DirectThermalPrinterManager {
     }, BLE_RECONNECT_INITIAL_DELAY_MS);
   }
 
-  public async tryAutoReconnect(baudRate = 9600): Promise<boolean> {
+  private async tryUsbAutoReconnect(savedMeta: SavedPrinterMeta | null): Promise<boolean> {
     const usb = getUsb();
-    if (usb) {
-      try {
-        const devices = await usb.getDevices();
-        if (devices.length > 0) {
-          await this.openUsbDevice(devices[0]);
-          return true;
-        }
-      } catch {
-        // Ignore silent auto-reconnect errors
-      }
+    if (!usb) return false;
+    try {
+      const devices = await usb.getDevices();
+      if (devices.length === 0) return false;
+      const target =
+        (savedMeta?.transport === 'usb' &&
+          savedMeta.usbVendorId !== undefined &&
+          devices.find(
+            (d) =>
+              d.vendorId === savedMeta.usbVendorId &&
+              d.productId === savedMeta.usbProductId
+          )) ||
+        devices[0];
+      await this.openUsbDevice(target);
+      return true;
+    } catch {
+      return false;
     }
+  }
 
+  private async trySerialAutoReconnect(
+    baudRate: number,
+    savedMeta: SavedPrinterMeta | null
+  ): Promise<boolean> {
     const serial = getSerial();
-    if (serial) {
-      try {
-        const ports = await serial.getPorts();
-        if (ports.length > 0) {
-          await this.openSerialPort(ports[0], baudRate);
-          return true;
-        }
-      } catch {
-        // Ignore silent auto-reconnect errors
-      }
+    if (!serial) return false;
+    try {
+      const ports = await serial.getPorts();
+      if (ports.length === 0) return false;
+      const target =
+        (savedMeta?.transport === 'serial' &&
+          savedMeta.usbVendorId !== undefined &&
+          ports.find((p) => {
+            const info = p.getInfo?.();
+            return (
+              info?.usbVendorId === savedMeta.usbVendorId &&
+              info?.usbProductId === savedMeta.usbProductId
+            );
+          })) ||
+        ports[0];
+      await this.openSerialPort(target, baudRate);
+      return true;
+    } catch {
+      return false;
     }
+  }
 
+  private async tryBleAutoReconnect(savedMeta: SavedPrinterMeta | null): Promise<boolean> {
     const bt = getBluetooth();
-    if (bt?.getDevices) {
-      try {
-        const devices = await bt.getDevices();
-        if (devices.length > 0) {
-          let lastId: string | null = null;
-          try {
-            lastId = localStorage.getItem(LAST_BLE_DEVICE_ID_KEY);
-          } catch {
-            // ignore
-          }
-          const target = (lastId && devices.find((d) => d.id === lastId)) || devices[0];
-          await this.openBleDevice(target);
-          return true;
+    if (!bt?.getDevices) return false;
+    try {
+      const devices = await bt.getDevices();
+      if (devices.length === 0) return false;
+      let lastId: string | null = savedMeta?.bleDeviceId ?? null;
+      if (!lastId) {
+        try {
+          lastId = localStorage.getItem(LAST_BLE_DEVICE_ID_KEY);
+        } catch {
+          // ignore
         }
-      } catch {
-        // Ignore silent auto-reconnect errors
       }
-    }
+      const target = (lastId && devices.find((d) => d.id === lastId)) || devices[0];
 
-    return false;
+      // Retain BLE device reference even if initial GATT connect fails (e.g. printer sleeping)
+      this.bleDevice = target;
+      this.attachBleDisconnectListener(target);
+      this.updateState({
+        connected: false,
+        transport: 'bluetooth',
+        deviceName: target.name || savedMeta?.deviceName || 'Bluetooth Thermal Printer',
+        lastError: null,
+      });
+
+      await this.openBleDevice(target);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public async tryAutoReconnect(baudRate = 9600): Promise<boolean> {
+    if (this.manualDisconnect) return false;
+    if (this.state.connected) return true;
+    if (this.autoReconnectPromise) return this.autoReconnectPromise;
+
+    this.serialBaudRate = baudRate;
+    const savedMeta = loadSavedPrinterMeta();
+
+    this.autoReconnectPromise = (async () => {
+      const order: Array<Exclude<DirectTransport, null>> = ['usb', 'serial', 'bluetooth'];
+      if (savedMeta?.transport) {
+        const idx = order.indexOf(savedMeta.transport);
+        if (idx > 0) {
+          order.splice(idx, 1);
+          order.unshift(savedMeta.transport);
+        }
+      }
+
+      for (const kind of order) {
+        if (this.manualDisconnect) return false;
+        if (kind === 'usb' && (await this.tryUsbAutoReconnect(savedMeta))) return true;
+        if (kind === 'serial' && (await this.trySerialAutoReconnect(baudRate, savedMeta))) return true;
+        if (kind === 'bluetooth' && (await this.tryBleAutoReconnect(savedMeta))) return true;
+      }
+
+      return false;
+    })().finally(() => {
+      this.autoReconnectPromise = null;
+    });
+
+    return this.autoReconnectPromise;
   }
 
   public async connectUsb(): Promise<boolean> {
@@ -550,9 +710,9 @@ class DirectThermalPrinterManager {
       return false;
     }
     try {
-      await this.disconnect();
-      this.manualDisconnect = false;
       const device = await usb.requestDevice({ filters: [] });
+      await this.disconnect(false);
+      this.manualDisconnect = false;
       await this.openUsbDevice(device);
       return true;
     } catch (err) {
@@ -576,13 +736,12 @@ class DirectThermalPrinterManager {
       return false;
     }
     try {
-      await this.disconnect();
-      this.manualDisconnect = false;
       const device = await bt.requestDevice({
         acceptAllDevices: true,
         optionalServices: BLE_THERMAL_PRINTER_SERVICES,
       });
-
+      await this.disconnect(false);
+      this.manualDisconnect = false;
       await this.openBleDevice(device);
       return true;
     } catch (err) {
@@ -602,9 +761,9 @@ class DirectThermalPrinterManager {
       return false;
     }
     try {
-      await this.disconnect();
-      this.manualDisconnect = false;
       const port = await serial.requestPort();
+      await this.disconnect(false);
+      this.manualDisconnect = false;
       await this.openSerialPort(port, baudRate);
       return true;
     } catch (err) {
@@ -617,9 +776,13 @@ class DirectThermalPrinterManager {
     }
   }
 
-  public async disconnect(): Promise<void> {
-    this.manualDisconnect = true;
+  public async disconnect(clearSaved = true): Promise<void> {
+    this.manualDisconnect = clearSaved;
     this.stopBleTimers();
+
+    if (clearSaved) {
+      clearSavedPrinterMeta();
+    }
 
     if (this.usbDevice) {
       try {
@@ -664,8 +827,9 @@ class DirectThermalPrinterManager {
 
     this.updateState({
       connected: false,
-      transport: null,
-      deviceName: null,
+      transport: clearSaved ? null : this.state.transport,
+      deviceName: clearSaved ? null : this.state.deviceName,
+      savedPrinter: clearSaved ? null : this.state.savedPrinter,
       lastError: null,
     });
   }
@@ -751,7 +915,7 @@ class DirectThermalPrinterManager {
         await this.writeBleChunks(bytes);
       } catch (err) {
         if (this.manualDisconnect || !this.bleDevice) throw err;
-        const ok = await this.reconnectBle();
+        const ok = await this.reconnectBle(true);
         if (!ok) throw err;
         await this.writeBleChunks(bytes);
       }
@@ -778,21 +942,49 @@ class DirectThermalPrinterManager {
   public async printJobs(
     jobs: StructuredPrintJobData[],
     options: DirectPrintOptions
-  ): Promise<{ printed: boolean; error?: string }> {
+  ): Promise<{ printed: boolean; deviceName?: string; error?: string }> {
     if (jobs.length === 0) {
       return { printed: false };
     }
 
-    // If BLE temporarily dropped due to printer sleep/idle, auto-reconnect before printing
-    if (!this.state.connected && this.state.transport === 'bluetooth' && this.bleDevice && !this.manualDisconnect) {
-      const ok = await this.reconnectBle();
-      if (!ok) {
-        return { printed: false, error: this.state.lastError || 'Bluetooth printer disconnected' };
+    // Wait for any in-flight startup auto-reconnect before checking connection
+    if (this.autoReconnectPromise) {
+      await this.autoReconnectPromise;
+    }
+
+    // Attempt silent reconnect if printer was previously paired and not manually disconnected
+    if (!this.state.connected && !this.manualDisconnect) {
+      if (this.state.transport === 'bluetooth' && this.bleDevice) {
+        const ok = await this.reconnectBle();
+        if (!ok) {
+          return { printed: false, error: this.state.lastError || 'Bluetooth printer disconnected' };
+        }
+      } else if (this.state.transport === 'usb' && this.usbDevice) {
+        try {
+          await this.openUsbDevice(this.usbDevice);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'USB printer disconnected';
+          this.updateState({ lastError: msg });
+          return { printed: false, error: msg };
+        }
+      } else if (this.state.transport === 'serial' && this.serialPort) {
+        try {
+          await this.openSerialPort(this.serialPort, this.serialBaudRate);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Serial printer disconnected';
+          this.updateState({ lastError: msg });
+          return { printed: false, error: msg };
+        }
+      } else if (this.state.savedPrinter) {
+        await this.tryAutoReconnect(this.serialBaudRate);
       }
     }
 
     if (!this.state.connected) {
-      return { printed: false };
+      return {
+        printed: false,
+        error: this.state.lastError || undefined,
+      };
     }
 
     const task = async () => {
@@ -813,7 +1005,7 @@ class DirectThermalPrinterManager {
       this.writeQueue = chained.catch(() => undefined);
       await chained;
       this.updateState({ lastError: null });
-      return { printed: true };
+      return { printed: true, deviceName: this.state.deviceName || undefined };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Printer write failed';
       this.updateState({ lastError: msg });

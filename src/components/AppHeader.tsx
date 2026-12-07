@@ -353,7 +353,7 @@ export const AppHeader: React.FC = () => {
               ))}
             </select>
           )}
-          {(hardwarePrinter.connected || hardwarePrinter.transport === 'bluetooth') &&
+          {(hardwarePrinter.connected || hardwarePrinter.transport !== null || hardwarePrinter.savedPrinter !== null) &&
             (rolePermissions.canAccessAdmin ? (
               <Link
                 to="/admin"

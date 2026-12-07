@@ -479,13 +479,15 @@ export const PosPage: React.FC = () => {
 
     if (newKots.length > 0) {
       const payload = { kots: newKots, initialTab: newKots[0].id };
-      if (hardwarePrinter.connected || hardwarePrinter.transport === 'bluetooth') {
+      if (hardwarePrinter.connected || hardwarePrinter.transport !== null || hardwarePrinter.savedPrinter !== null) {
         const res = await printJobsSilently(
           newKots.map((k) => buildKotPrintJob(state.restaurant, k))
         );
         if (res.printed) {
+          const printerLabel =
+            res.deviceName || hardwarePrinter.deviceName || hardwarePrinter.savedPrinter?.deviceName || 'Thermal Printer';
           setSilentPrintBanner({
-            message: `Printed ${newKots.length} KOT${newKots.length > 1 ? 's' : ''} directly to ${hardwarePrinter.deviceName}`,
+            message: `Printed ${newKots.length} KOT${newKots.length > 1 ? 's' : ''} directly to ${printerLabel}`,
             previewPayload: payload,
           });
           setTimeout(() => setSilentPrintBanner(null), 4000);
@@ -536,11 +538,13 @@ export const PosPage: React.FC = () => {
     triggerHaptic('success');
 
     const payload = { order, kots: [] as LocalKotTicket[], initialTab: 'receipt' as const };
-    if (hardwarePrinter.connected || hardwarePrinter.transport === 'bluetooth') {
+    if (hardwarePrinter.connected || hardwarePrinter.transport !== null || hardwarePrinter.savedPrinter !== null) {
       const res = await printJobsSilently([buildReceiptPrintJob(state.restaurant, order)]);
       if (res.printed) {
+        const printerLabel =
+          res.deviceName || hardwarePrinter.deviceName || hardwarePrinter.savedPrinter?.deviceName || 'Thermal Printer';
         setSilentPrintBanner({
-          message: `Printed Bill ${order.invoiceNumber} directly to ${hardwarePrinter.deviceName}`,
+          message: `Printed Bill ${order.invoiceNumber} directly to ${printerLabel}`,
           previewPayload: payload,
         });
         setTimeout(() => setSilentPrintBanner(null), 4500);
@@ -577,15 +581,17 @@ export const PosPage: React.FC = () => {
         kots: result.kots,
         initialTab: 'receipt' as const,
       };
-      if (hardwarePrinter.connected || hardwarePrinter.transport === 'bluetooth') {
+      if (hardwarePrinter.connected || hardwarePrinter.transport !== null || hardwarePrinter.savedPrinter !== null) {
         const jobs = [
           buildReceiptPrintJob(state.restaurant, result.order),
           ...result.kots.map((k) => buildKotPrintJob(state.restaurant, k)),
         ];
         const res = await printJobsSilently(jobs);
         if (res.printed) {
+          const printerLabel =
+            res.deviceName || hardwarePrinter.deviceName || hardwarePrinter.savedPrinter?.deviceName || 'Thermal Printer';
           setSilentPrintBanner({
-            message: `Printed Guest Bill ${result.order.invoiceNumber} + ${result.kots.length} KOT(s) to ${hardwarePrinter.deviceName}`,
+            message: `Printed Guest Bill ${result.order.invoiceNumber} + ${result.kots.length} KOT(s) to ${printerLabel}`,
             previewPayload: payload,
           });
           setTimeout(() => setSilentPrintBanner(null), 4500);

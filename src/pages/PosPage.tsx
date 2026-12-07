@@ -34,6 +34,8 @@ import {
 } from '../lib/pricing-tax-engine';
 import type { LocalKotTicket } from '../lib/kot-router';
 import { buildKotPrintJob, buildReceiptPrintJob } from '../lib/printJobBuilders';
+import { triggerHaptic } from '../lib/haptics';
+import { playKotPrintSound } from '../lib/soundEffects';
 import { usePosStore, type PosBillLineInput } from '../store/posStore';
 import { useAuth } from '../store/authStore';
 import { ModifierModal } from '../components/ModifierModal';
@@ -46,22 +48,24 @@ interface CartLine extends PosBillLineInput {
 function buildCartKey(
   menuItemId: string,
   modifiers?: Array<{ name: string; pricePaise: number }>,
-  notes?: string
+  notes?: string,
+  portion: 'full' | 'half' = 'full'
 ): string {
   const modSig = (modifiers || [])
     .map((m) => `${m.name}:${m.pricePaise}`)
     .sort()
     .join('|');
-  return `${menuItemId}__${modSig}__${(notes || '').trim().toLowerCase()}`;
+  return `${menuItemId}::${portion}__${modSig}__${(notes || '').trim().toLowerCase()}`;
 }
 
 function hydrateCartFromOrder(order: OrderRecord): CartLine[] {
   return order.items.map((item) => ({
     cartKey:
       item.cartKey ||
-      buildCartKey(item.menuItemId, item.modifiers, item.specialInstructions),
+      buildCartKey(item.menuItemId, item.modifiers, item.specialInstructions, item.portion || 'full'),
     menuItemId: item.menuItemId,
     name: item.name,
+    portion: item.portion,
     quantity: item.quantity,
     sentToKitchenQty: item.sentToKitchenQty ?? item.quantity,
     unitPricePaise: item.unitPricePaise,
@@ -69,6 +73,63 @@ function hydrateCartFromOrder(order: OrderRecord): CartLine[] {
     modifiers: item.modifiers,
     specialInstructions: item.specialInstructions,
   }));
+}
+
+interface PosItemVisual {
+  icon: string;
+  bgClass: string;
+}
+
+const POS_ITEM_VISUAL_RULES: Array<{ keywords: string[]; visual: PosItemVisual }> = [
+  // Beverages
+  { keywords: ['matcha'], visual: { icon: '🍵', bgClass: 'bg-emerald-50 border-emerald-200/80' } },
+  { keywords: ['chai', 'tea'], visual: { icon: '🫖', bgClass: 'bg-amber-50 border-amber-200/80' } },
+  { keywords: ['cold brew', 'iced coffee', 'frappe', 'cold coffee'], visual: { icon: '🥤', bgClass: 'bg-stone-100 border-stone-300/80' } },
+  { keywords: ['flat white', 'cappuccino', 'latte', 'espresso', 'coffee', 'americano', 'mocha'], visual: { icon: '☕', bgClass: 'bg-amber-50 border-amber-200/80' } },
+  { keywords: ['smoothie', 'shake', 'milkshake', 'lassi'], visual: { icon: '🥤', bgClass: 'bg-rose-50 border-rose-200/80' } },
+  { keywords: ['yuzu', 'cooler', 'mojito', 'soda', 'lemonade', 'mocktail', 'spritz'], visual: { icon: '🍹', bgClass: 'bg-cyan-50 border-cyan-200/80' } },
+  { keywords: ['juice', 'orange', 'mango'], visual: { icon: '🧃', bgClass: 'bg-orange-50 border-orange-200/80' } },
+  { keywords: ['water', 'sparkling'], visual: { icon: '💧', bgClass: 'bg-sky-50 border-sky-200/80' } },
+  // Desserts
+  { keywords: ['tiramisu', 'cheesecake', 'cake', 'pastry', 'tart'], visual: { icon: '🍰', bgClass: 'bg-amber-50 border-amber-200/80' } },
+  { keywords: ['brownie', 'chocolate', 'fudge', 'lava'], visual: { icon: '🍫', bgClass: 'bg-stone-100 border-stone-300/80' } },
+  { keywords: ['croissant', 'danish', 'muffin', 'bun'], visual: { icon: '🥐', bgClass: 'bg-yellow-50 border-yellow-200/80' } },
+  { keywords: ['ice cream', 'gelato', 'sundae', 'kulfi'], visual: { icon: '🍨', bgClass: 'bg-pink-50 border-pink-200/80' } },
+  { keywords: ['cookie', 'biscuit'], visual: { icon: '🍪', bgClass: 'bg-amber-50 border-amber-200/80' } },
+  { keywords: ['gulab', 'jamun', 'halwa', 'rasmalai', 'kheer', 'pudding'], visual: { icon: '🍮', bgClass: 'bg-orange-50 border-orange-200/80' } },
+  // Food
+  { keywords: ['avocado', 'avo'], visual: { icon: '🥑', bgClass: 'bg-lime-50 border-lime-200/80' } },
+  { keywords: ['fries', 'potato', 'wedges'], visual: { icon: '🍟', bgClass: 'bg-yellow-50 border-yellow-200/80' } },
+  { keywords: ['panini', 'sandwich', 'melt', 'sando', 'toast', 'sub'], visual: { icon: '🥪', bgClass: 'bg-amber-50 border-amber-200/80' } },
+  { keywords: ['burger', 'slider'], visual: { icon: '🍔', bgClass: 'bg-orange-50 border-orange-200/80' } },
+  { keywords: ['pizza', 'flatbread', 'margherita', 'burrata'], visual: { icon: '🍕', bgClass: 'bg-red-50/80 border-red-200/80' } },
+  { keywords: ['pasta', 'rigatoni', 'penne', 'spaghetti', 'noodle', 'hakka', 'chowmein', 'ramen'], visual: { icon: '🍝', bgClass: 'bg-orange-50 border-orange-200/80' } },
+  { keywords: ['shakshuka', 'egg', 'omelette'], visual: { icon: '🍳', bgClass: 'bg-yellow-50 border-yellow-200/80' } },
+  { keywords: ['hummus', 'mezze', 'salad', 'bowl'], visual: { icon: '🥗', bgClass: 'bg-emerald-50 border-emerald-200/80' } },
+  { keywords: ['rice', 'biryani', 'pulao', 'risotto'], visual: { icon: '🍚', bgClass: 'bg-amber-50 border-amber-200/80' } },
+  { keywords: ['manchurian', 'chilli', 'paneer', 'tikka', 'curry', 'masala', 'dal', 'thali'], visual: { icon: '🍛', bgClass: 'bg-orange-50 border-orange-200/80' } },
+  { keywords: ['roll', 'wrap', 'kathi', 'taco', 'burrito'], visual: { icon: '🌯', bgClass: 'bg-amber-50 border-amber-200/80' } },
+  { keywords: ['momo', 'dumpling', 'dimsum', 'gyoza'], visual: { icon: '🥟', bgClass: 'bg-stone-100 border-stone-300/80' } },
+  { keywords: ['soup', 'broth'], visual: { icon: '🍲', bgClass: 'bg-orange-50 border-orange-200/80' } },
+  { keywords: ['steak', 'chicken', 'grill', 'kebab', 'tandoori'], visual: { icon: '🍗', bgClass: 'bg-red-50/80 border-red-200/80' } },
+  { keywords: ['bread', 'naan', 'roti', 'kulcha'], visual: { icon: '🫓', bgClass: 'bg-amber-50 border-amber-200/80' } },
+];
+
+/** Returns a large, high-clarity visual icon and tint for POS item tiles. */
+function getPosItemVisual(item: MenuItem): PosItemVisual {
+  const nameLower = item.name.toLowerCase();
+  for (const rule of POS_ITEM_VISUAL_RULES) {
+    if (rule.keywords.some((kw) => nameLower.includes(kw))) {
+      return rule.visual;
+    }
+  }
+  if (item.station === 'beverage') {
+    return { icon: '🥤', bgClass: 'bg-sky-50 border-sky-200/80' };
+  }
+  if (item.station === 'dessert') {
+    return { icon: '🍰', bgClass: 'bg-pink-50 border-pink-200/80' };
+  }
+  return { icon: '🍽️', bgClass: 'bg-orange-50/80 border-orange-200/80' };
 }
 
 export const PosPage: React.FC = () => {
@@ -86,7 +147,7 @@ export const PosPage: React.FC = () => {
   } = usePosStore();
 
   // Catalog state
-  const [stationFilter, setStationFilter] = useState<'all' | Station>('all');
+  const [stationFilter, setStationFilter] = useState<'all' | 'popular' | Station>('all');
   const [search, setSearch] = useState('');
   const [customizingItem, setCustomizingItem] = useState<MenuItem | null>(null);
 
@@ -122,9 +183,10 @@ export const PosPage: React.FC = () => {
   const [discountReason, setDiscountReason] = useState<string>(DISCOUNT_REASONS[0]);
   const [discountError, setDiscountError] = useState('');
 
-  // Payment state
+  // Payment & Tip state
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('upi');
   const [cashTenderedRupees, setCashTenderedRupees] = useState<string>('');
+  const [tipRupees, setTipRupees] = useState<string>('');
 
   // Mobile drawer & direct silent print toast
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
@@ -141,6 +203,7 @@ export const PosPage: React.FC = () => {
   // Pending guest payment modal state
   const [settlingOrder, setSettlingOrder] = useState<OrderRecord | null>(null);
   const [settlePayMode, setSettlePayMode] = useState<PaymentMode>('upi');
+  const [settleTipRupees, setSettleTipRupees] = useState<string>('');
 
   // Print preview modal (strictly KOTs for Save Bill; strictly GST Bill for Complete Order)
   const [printPreview, setPrintPreview] = useState<{
@@ -235,7 +298,10 @@ export const PosPage: React.FC = () => {
   const filteredMenu = useMemo(() => {
     const q = search.trim().toLowerCase();
     return state.menu.filter((item) => {
-      if (stationFilter !== 'all' && item.station !== stationFilter) return false;
+      if (stationFilter === 'popular' && !item.popular) return false;
+      if (stationFilter !== 'all' && stationFilter !== 'popular' && item.station !== stationFilter) {
+        return false;
+      }
       if (!q) return true;
       return (
         item.name.toLowerCase().includes(q) ||
@@ -256,9 +322,14 @@ export const PosPage: React.FC = () => {
     item: MenuItem,
     quantity = 1,
     modifiers?: Array<{ name: string; pricePaise: number }>,
-    specialInstructions?: string
+    specialInstructions?: string,
+    portion?: 'full' | 'half',
+    overridePricePaise?: number
   ) => {
-    const cartKey = buildCartKey(item.id, modifiers, specialInstructions);
+    const resolvedPortion: 'full' | 'half' = portion || 'full';
+    const cartKey = buildCartKey(item.id, modifiers, specialInstructions, resolvedPortion);
+    const displayName = resolvedPortion === 'half' ? `${item.name} (Half)` : item.name;
+    const unitPricePaise = overridePricePaise ?? item.pricePaise;
     setActiveCart((prev) => {
       const existing = prev.find((l) => l.cartKey === cartKey);
       if (existing) {
@@ -271,10 +342,11 @@ export const PosPage: React.FC = () => {
         {
           cartKey,
           menuItemId: item.id,
-          name: item.name,
+          name: displayName,
+          portion: portion,
           quantity,
           sentToKitchenQty: 0,
-          unitPricePaise: item.pricePaise,
+          unitPricePaise,
           station: item.station,
           modifiers: modifiers && modifiers.length > 0 ? modifiers : undefined,
           specialInstructions,
@@ -334,6 +406,10 @@ export const PosPage: React.FC = () => {
     });
   };
 
+  const removeMenuItemFromCart = (menuItemId: string) => {
+    setActiveCart((prev) => prev.filter((l) => l.menuItemId !== menuItemId));
+  };
+
   const activeDiscount: DiscountInput | undefined = useMemo(() => {
     if (discountType === 'none') return undefined;
     const parsed = parseFloat(discountInputVal);
@@ -345,9 +421,21 @@ export const PosPage: React.FC = () => {
     };
   }, [discountType, discountInputVal, discountReason]);
 
+  const tipPaise = useMemo(() => {
+    const n = parseFloat(tipRupees);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.round(n * 100);
+  }, [tipRupees]);
+
+  const settleTipPaise = useMemo(() => {
+    const n = parseFloat(settleTipRupees);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.round(n * 100);
+  }, [settleTipRupees]);
+
   const calculatedBill = useMemo(
-    () => calculateOrderBill(cart, state.pricing, activeDiscount),
-    [cart, state.pricing, activeDiscount]
+    () => calculateOrderBill(cart, state.pricing, activeDiscount, tipPaise),
+    [cart, state.pricing, activeDiscount, tipPaise]
   );
 
   const cashTenderedPaise = useMemo(() => {
@@ -373,6 +461,9 @@ export const PosPage: React.FC = () => {
   const handleSaveBill = async () => {
     if (!canBill || cart.length === 0) return;
 
+    triggerHaptic('success');
+    playKotPrintSound();
+
     const { newKots } = saveOpenBill({
       slotKey: activeSlotKey,
       orderType,
@@ -388,7 +479,7 @@ export const PosPage: React.FC = () => {
 
     if (newKots.length > 0) {
       const payload = { kots: newKots, initialTab: newKots[0].id };
-      if (hardwarePrinter.connected) {
+      if (hardwarePrinter.connected || hardwarePrinter.transport === 'bluetooth') {
         const res = await printJobsSilently(
           newKots.map((k) => buildKotPrintJob(state.restaurant, k))
         );
@@ -421,6 +512,7 @@ export const PosPage: React.FC = () => {
       tableNumber: orderType === 'dine_in' ? selectedTable : undefined,
       items: cart,
       discount: activeDiscount,
+      tipPaise,
       paymentMode,
       cashTenderedPaise: paymentMode === 'cash' ? cashTenderedPaise : undefined,
       specialInstructions: orderNote,
@@ -431,11 +523,13 @@ export const PosPage: React.FC = () => {
     setDiscountInputVal('');
     setShowDiscount(false);
     setCashTenderedRupees('');
+    setTipRupees('');
     setConfirmVoid(false);
     setMobileCartOpen(false);
+    triggerHaptic('success');
 
     const payload = { order, kots: [] as LocalKotTicket[], initialTab: 'receipt' as const };
-    if (hardwarePrinter.connected) {
+    if (hardwarePrinter.connected || hardwarePrinter.transport === 'bluetooth') {
       const res = await printJobsSilently([buildReceiptPrintJob(state.restaurant, order)]);
       if (res.printed) {
         setSilentPrintBanner({
@@ -451,20 +545,25 @@ export const PosPage: React.FC = () => {
     setPrintPreview(payload);
   };
 
-  const handleSettleGuestOrder = async (order: OrderRecord, mode: PaymentMode) => {
+  const handleSettleGuestOrder = async (order: OrderRecord, mode: PaymentMode, tipOverridePaise = 0) => {
     if (!canBill) return;
     const result = markGuestOrderPaid({
       orderId: order.id,
       paymentMode: mode,
+      tipPaise: tipOverridePaise,
     });
     setSettlingOrder(null);
     if (result) {
+      triggerHaptic('success');
+      if (result.kots.length > 0 && state.printer.kotBuzzer) {
+        playKotPrintSound();
+      }
       const payload = {
         order: result.order,
         kots: result.kots,
         initialTab: 'receipt' as const,
       };
-      if (hardwarePrinter.connected) {
+      if (hardwarePrinter.connected || hardwarePrinter.transport === 'bluetooth') {
         const jobs = [
           buildReceiptPrintJob(state.restaurant, result.order),
           ...result.kots.map((k) => buildKotPrintJob(state.restaurant, k)),
@@ -493,22 +592,57 @@ export const PosPage: React.FC = () => {
     }
   };
 
-  const stationTabs: Array<{ id: 'all' | Station; label: string; count: number }> = [
-    { id: 'all', label: 'All Menu', count: state.menu.length },
+  const stationCartCounts = useMemo(() => {
+    let total = 0;
+    let popular = 0;
+    let food = 0;
+    let beverage = 0;
+    let dessert = 0;
+    for (const line of cart) {
+      total += line.quantity;
+      const menuItem = state.menu.find((m) => m.id === line.menuItemId);
+      if (menuItem?.popular) popular += line.quantity;
+      if (line.station === 'food') food += line.quantity;
+      else if (line.station === 'beverage') beverage += line.quantity;
+      else if (line.station === 'dessert') dessert += line.quantity;
+    }
+    return { total, popular, food, beverage, dessert };
+  }, [cart, state.menu]);
+
+  const stationTabs: Array<{
+    id: 'all' | 'popular' | Station;
+    label: string;
+    count: number;
+    cartQty: number;
+  }> = [
+    { id: 'all', label: 'All Items', count: state.menu.length, cartQty: stationCartCounts.total },
+    ...(state.menu.some((i) => i.popular)
+      ? [
+          {
+            id: 'popular' as const,
+            label: 'Best Seller',
+            count: state.menu.filter((i) => i.popular).length,
+            cartQty: stationCartCounts.popular,
+          },
+        ]
+      : []),
     {
       id: 'food',
       label: 'Food',
       count: state.menu.filter((i) => i.station === 'food').length,
+      cartQty: stationCartCounts.food,
     },
     {
       id: 'beverage',
       label: 'Beverage',
       count: state.menu.filter((i) => i.station === 'beverage').length,
+      cartQty: stationCartCounts.beverage,
     },
     {
       id: 'dessert',
       label: 'Dessert',
       count: state.menu.filter((i) => i.station === 'dessert').length,
+      cartQty: stationCartCounts.dessert,
     },
   ];
 
@@ -845,6 +979,47 @@ export const PosPage: React.FC = () => {
               </div>
             </>
           )}
+          {/* Tip (Optional, Post-Tax) */}
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <span className="text-xs font-medium text-stone-600">Tip (₹)</span>
+            <div className="flex items-center gap-1">
+              {[0, 20, 50, 100].map((amt) => {
+                const active = (amt === 0 && tipPaise === 0) || tipPaise === amt * 100;
+                return (
+                  <button
+                    key={amt}
+                    type="button"
+                    onClick={() => setTipRupees(amt === 0 ? '' : String(amt))}
+                    className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition ${
+                      active
+                        ? 'bg-[#C2410C] text-white'
+                        : 'bg-white text-stone-600 ring-1 ring-stone-200 hover:bg-stone-100'
+                    }`}
+                  >
+                    {amt === 0 ? 'None' : `₹${amt}`}
+                  </button>
+                );
+              })}
+              <input
+                type="number"
+                min="0"
+                step="1"
+                value={tipRupees}
+                onChange={(e) => setTipRupees(e.target.value)}
+                placeholder="Custom"
+                aria-label="Custom tip in rupees"
+                className="h-6 w-16 rounded-md border border-stone-200 bg-white px-1.5 text-right text-[11px] font-bold tabular-nums outline-none focus:border-[#C2410C]"
+              />
+            </div>
+          </div>
+
+          {calculatedBill.tipPaise > 0 && (
+            <div className="flex justify-between text-emerald-700">
+              <span>Tip</span>
+              <span className="font-medium">{formatPaiseInr(calculatedBill.tipPaise)}</span>
+            </div>
+          )}
+
           <div className="flex items-baseline justify-between border-t border-stone-200 pt-2 text-base font-bold text-zinc-900">
             <span>Total</span>
             <span className="text-lg">{formatPaiseInr(calculatedBill.totalGrossPaise)}</span>
@@ -1098,36 +1273,9 @@ export const PosPage: React.FC = () => {
             )}
           </div>
 
-          {/* Row 2 (FROZEN): All Menu / Food / Beverage / Dessert + Search */}
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:pb-0">
-              {stationTabs.map((tab) => {
-                const active = stationFilter === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setStationFilter(tab.id)}
-                    className={`flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl px-3.5 text-sm font-semibold transition ${
-                      active
-                        ? 'bg-zinc-900 text-white shadow-xs'
-                        : 'border border-stone-200 bg-white text-stone-600 hover:border-stone-300 hover:text-zinc-900'
-                    }`}
-                  >
-                    <span>{tab.label}</span>
-                    <span
-                      className={`rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
-                        active ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-500'
-                      }`}
-                    >
-                      {tab.count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="relative w-full sm:w-60">
+          {/* Row 2 (FROZEN): Search */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="relative w-full sm:max-w-sm">
               <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-stone-400" />
               <input
                 type="text"
@@ -1149,8 +1297,40 @@ export const PosPage: React.FC = () => {
           </div>
         </div>
 
-        {/* SCROLLABLE MENU BODY (Silent Print Toast + Open Bills strip + Pending Guest Orders + Menu Cards) */}
-        <div className="thin-scroll flex-1 overflow-y-auto px-3 pt-4 pb-24 sm:px-5 lg:pb-6">
+        {/* SPLIT BODY: Left Vertical Category Sidebar + Right Big-Tile Dish Grid */}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          {/* Left Vertical Category Sidebar */}
+          <aside
+            aria-label="Menu categories"
+            className="thin-scroll w-[90px] shrink-0 space-y-1.5 overflow-y-auto border-r border-stone-200/90 bg-white/80 p-1.5 pb-24 sm:w-[120px] sm:p-2 lg:pb-4"
+          >
+            {stationTabs.map((tab) => {
+              const active = stationFilter === tab.id;
+              const hasCartItems = tab.cartQty > 0;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStationFilter(tab.id)}
+                  className={`flex w-full flex-col items-start justify-center rounded-xl border px-2 py-2.5 text-left text-xs leading-tight transition sm:px-2.5 sm:text-[13px] ${
+                    active
+                      ? 'border-amber-500 bg-amber-400/90 font-extrabold text-zinc-950 shadow-2xs'
+                      : hasCartItems
+                      ? 'border-emerald-300 bg-emerald-100/90 font-bold text-emerald-950 hover:bg-emerald-100'
+                      : 'border-stone-200 bg-stone-50/70 font-semibold text-stone-700 hover:border-stone-300 hover:bg-stone-100'
+                  }`}
+                >
+                  <span className="break-words">{tab.label}</span>
+                  <span className="mt-0.5 text-[11px] font-bold tabular-nums opacity-80">
+                    ({tab.cartQty})
+                  </span>
+                </button>
+              );
+            })}
+          </aside>
+
+          {/* SCROLLABLE MENU BODY (Silent Print Toast + Open Bills strip + Pending Guest Orders + Big Tile Cards) */}
+          <div className="thin-scroll flex-1 overflow-y-auto px-2.5 pt-3 pb-24 sm:px-4 lg:pb-6">
           {/* 1-Click Direct Print Confirmation Banner */}
           {silentPrintBanner && (
             <div className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-emerald-900 shadow-xs">
@@ -1257,6 +1437,11 @@ export const PosPage: React.FC = () => {
                         onClick={() => {
                           setSettlingOrder(order);
                           setSettlePayMode('upi');
+                          setSettleTipRupees(
+                            order.tipPaise && order.tipPaise > 0
+                              ? String(Math.round(order.tipPaise / 100))
+                              : ''
+                          );
                         }}
                         className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700"
                       >
@@ -1291,15 +1476,18 @@ export const PosPage: React.FC = () => {
               )}
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 2xl:grid-cols-4">
               {filteredMenu.map((item) => {
               const qty = itemCountInCart.get(item.id) || 0;
               const hasMods = Boolean(item.modifiers && item.modifiers.length > 0);
+              const hasHalf = Boolean(item.hasHalf && item.halfPricePaise != null);
+              const needsModal = hasMods || hasHalf;
+              const visual = getPosItemVisual(item);
               return (
                 <div
                   key={item.id}
                   onClick={() => {
-                    if (hasMods) {
+                    if (needsModal) {
                       setCustomizingItem(item);
                     } else {
                       addToCart(item, 1);
@@ -1310,68 +1498,99 @@ export const PosPage: React.FC = () => {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      if (hasMods) setCustomizingItem(item);
+                      if (needsModal) setCustomizingItem(item);
                       else addToCart(item, 1);
                     }
                   }}
-                  className={`group relative flex min-h-[126px] cursor-pointer flex-col justify-between rounded-2xl border bg-white p-4 text-left transition select-none ${
+                  className={`group relative flex min-h-[228px] cursor-pointer flex-col justify-between rounded-2xl border p-3 text-left transition select-none sm:min-h-[248px] sm:p-3.5 ${
                     qty > 0
-                      ? 'border-[#C2410C] ring-1 ring-[#C2410C]/20'
-                      : 'border-stone-200/90 hover:border-stone-300 hover:shadow-sm'
+                      ? 'border-2 border-emerald-600 bg-emerald-50/75 shadow-sm ring-1 ring-emerald-600/20'
+                      : 'border-stone-200/90 bg-white hover:border-stone-300 hover:shadow-md'
                   }`}
                 >
-                  <div>
-                    <div className="mb-1.5 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded-xs border ${
-                            item.isVeg ? 'border-emerald-600' : 'border-red-600'
-                          }`}
-                        >
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full ${
-                              item.isVeg ? 'bg-emerald-600' : 'bg-red-600'
-                            }`}
-                          />
-                        </span>
-                        <span className="text-[11px] font-semibold tracking-wider text-stone-400 uppercase">
-                          {item.station}
-                        </span>
-                      </div>
+                  {/* Top-right red clear badge when item is in cart */}
+                  {qty > 0 && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        removeMenuItemFromCart(item.id);
+                      }}
+                      title={`Remove ${item.name} from bill`}
+                      aria-label={`Remove ${item.name} from bill`}
+                      className="absolute -top-2 -right-2 z-10 flex h-7 w-7 items-center justify-center rounded-lg bg-red-600 text-white shadow-sm transition hover:bg-red-700 active:scale-95"
+                    >
+                      <X className="h-4 w-4 stroke-[2.75]" />
+                    </button>
+                  )}
 
-                      {hasMods && (
+                  {/* Large Visual Display Box */}
+                  <div>
+                    <div
+                      className={`relative flex h-28 w-full items-center justify-center rounded-xl border transition-transform group-hover:scale-[1.01] sm:h-32 ${
+                        qty > 0
+                          ? 'border-emerald-200 bg-white/90'
+                          : visual.bgClass
+                      }`}
+                    >
+                      {/* Veg / Non-Veg indicator */}
+                      <span
+                        title={item.isVeg ? 'Veg' : 'Non-Veg'}
+                        className={`absolute top-2 left-2 inline-flex h-4 w-4 items-center justify-center rounded-xs border bg-white ${
+                          item.isVeg ? 'border-emerald-600' : 'border-red-600'
+                        }`}
+                      >
+                        <span
+                          className={`h-2 w-2 rounded-full ${
+                            item.isVeg ? 'bg-emerald-600' : 'bg-red-600'
+                          }`}
+                        />
+                      </span>
+
+                      {/* Station tag */}
+                      <span className="absolute top-2 right-2 rounded-md bg-white/90 px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-stone-500 uppercase shadow-2xs">
+                        {item.station}
+                      </span>
+
+                      {/* Large Item Visual */}
+                      <span
+                        role="img"
+                        aria-label={item.name}
+                        className="text-5xl leading-none drop-shadow-xs transition-transform duration-150 group-hover:scale-110 sm:text-6xl"
+                      >
+                        {visual.icon}
+                      </span>
+
+                      {/* Options / Half pill */}
+                      {(hasMods || hasHalf) && (
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             setCustomizingItem(item);
                           }}
-                          className="inline-flex items-center gap-1 rounded-lg bg-stone-100 px-2 py-0.5 text-[11px] font-medium text-stone-600 transition hover:bg-orange-50 hover:text-[#C2410C]"
+                          className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-lg bg-white/95 px-2 py-0.5 text-[11px] font-bold text-stone-700 shadow-2xs ring-1 ring-stone-200 transition hover:bg-orange-50 hover:text-[#C2410C]"
                         >
                           <SlidersHorizontal className="h-3 w-3" />
-                          Options
+                          {hasHalf && item.halfPricePaise != null
+                            ? `Half ${formatPaiseInr(item.halfPricePaise, true)}`
+                            : 'Options'}
                         </button>
                       )}
                     </div>
 
-                    <h3 className="text-[15px] font-bold leading-snug text-zinc-900 transition-colors group-hover:text-[#C2410C]">
+                    {/* Large, Clear Item Name */}
+                    <h3 className="mt-2.5 line-clamp-2 text-center text-[15px] font-extrabold leading-snug text-zinc-900 transition-colors group-hover:text-[#C2410C] sm:text-base">
                       {item.name}
                     </h3>
-                    <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-stone-500">
-                      {item.description}
-                    </p>
                   </div>
 
-                  <div className="mt-3 flex items-center justify-between pt-1">
-                    <span className="text-base font-bold text-zinc-900 tabular-nums">
-                      {formatPaiseInr(item.pricePaise, true)}
-                    </span>
-
-                    {/* Inline - qty + stepper right on the menu card once added */}
+                  {/* Bottom Bar: Qty Stepper / Count + Highlighted Price Pill */}
+                  <div className="mt-3 flex items-center justify-between gap-2 pt-1">
                     {qty > 0 ? (
                       <div
                         onClick={(e) => e.stopPropagation()}
-                        className="inline-flex h-9 items-center rounded-xl bg-[#C2410C] p-0.5 text-white shadow-xs"
+                        className="inline-flex h-9 items-center rounded-xl bg-emerald-600 p-0.5 text-white shadow-xs"
                       >
                         <button
                           type="button"
@@ -1398,21 +1617,33 @@ export const PosPage: React.FC = () => {
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          adjustMenuItemQtyInline(item, 1);
+                          if (needsModal) setCustomizingItem(item);
+                          else adjustMenuItemQtyInline(item, 1);
                         }}
                         title="Add item"
-                        className="flex h-9 w-9 items-center justify-center rounded-xl bg-orange-50 text-[#C2410C] transition hover:bg-[#C2410C] hover:text-white active:scale-95"
+                        className="inline-flex h-9 min-w-[42px] items-center justify-center rounded-xl border border-stone-300 bg-stone-50 px-2.5 text-sm font-bold text-stone-600 tabular-nums transition hover:border-[#C2410C] hover:bg-orange-50 hover:text-[#C2410C] active:scale-95"
                         aria-label={`Quick add ${item.name}`}
                       >
-                        <Plus className="h-4 w-4 stroke-[2.5]" />
+                        0
                       </button>
                     )}
+
+                    <span
+                      className={`rounded-xl border border-dashed px-2.5 py-1 text-base font-extrabold tabular-nums ${
+                        qty > 0
+                          ? 'border-emerald-400 bg-white text-emerald-900'
+                          : 'border-stone-300 bg-stone-50 text-zinc-900'
+                      }`}
+                    >
+                      {formatPaiseInr(item.pricePaise, true)}
+                    </span>
                   </div>
                 </div>
               );
             })}
             </div>
           )}
+          </div>
         </div>
       </section>
 
@@ -1477,8 +1708,8 @@ export const PosPage: React.FC = () => {
         <ModifierModal
           item={customizingItem}
           onClose={() => setCustomizingItem(null)}
-          onConfirm={({ item, quantity, modifiers, specialInstructions }) => {
-            addToCart(item, quantity, modifiers, specialInstructions);
+          onConfirm={({ item, portion, unitPricePaise, quantity, modifiers, specialInstructions }) => {
+            addToCart(item, quantity, modifiers, specialInstructions, portion, unitPricePaise);
             setCustomizingItem(null);
           }}
         />
@@ -1526,11 +1757,56 @@ export const PosPage: React.FC = () => {
                   </span>
                 </div>
               ))}
+              {settleTipPaise > 0 && (
+                <div className="flex justify-between text-emerald-700">
+                  <span>Tip</span>
+                  <span className="font-semibold tabular-nums">
+                    {formatPaiseInr(settleTipPaise)}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between border-t border-stone-200 pt-2 text-sm font-bold text-zinc-900">
-                <span>Total (incl. GST)</span>
+                <span>Total (incl. GST &amp; Tip)</span>
                 <span className="tabular-nums">
-                  {formatPaiseInr(settlingOrder.totalGrossPaise)}
+                  {formatPaiseInr(
+                    settlingOrder.taxableBasePaise + settlingOrder.totalGstPaise + settleTipPaise
+                  )}
                 </span>
+              </div>
+            </div>
+
+            <div className="mb-4">
+              <p className="mb-1.5 text-xs font-semibold tracking-wider text-stone-500 uppercase">
+                Tip (Optional)
+              </p>
+              <div className="flex items-center gap-1.5">
+                {[0, 20, 50, 100].map((amt) => {
+                  const active = (amt === 0 && settleTipPaise === 0) || settleTipPaise === amt * 100;
+                  return (
+                    <button
+                      key={amt}
+                      type="button"
+                      onClick={() => setSettleTipRupees(amt === 0 ? '' : String(amt))}
+                      className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                        active
+                          ? 'bg-[#C2410C] text-white'
+                          : 'border border-stone-200 bg-white text-stone-600 hover:bg-stone-50'
+                      }`}
+                    >
+                      {amt === 0 ? 'None' : `₹${amt}`}
+                    </button>
+                  );
+                })}
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={settleTipRupees}
+                  onChange={(e) => setSettleTipRupees(e.target.value)}
+                  placeholder="Custom ₹"
+                  aria-label="Settle custom tip"
+                  className="h-8 flex-1 rounded-lg border border-stone-200 px-2.5 text-right text-xs font-bold tabular-nums outline-none focus:border-[#C2410C]"
+                />
               </div>
             </div>
 
@@ -1567,7 +1843,7 @@ export const PosPage: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => handleSettleGuestOrder(settlingOrder, settlePayMode)}
+                onClick={() => handleSettleGuestOrder(settlingOrder, settlePayMode, settleTipPaise)}
                 className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-700"
               >
                 <CheckCircle2 className="h-4 w-4" />

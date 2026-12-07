@@ -9,6 +9,7 @@ import {
 import type { OrderRecord, RestaurantProfile } from '../data/seed';
 import type { LocalKotTicket } from '../lib/kot-router';
 import { usePosStore } from '../store/posStore';
+import { playKotPrintSound } from '../lib/soundEffects';
 
 interface ThermalPrintModalProps {
   restaurant: RestaurantProfile;
@@ -69,6 +70,7 @@ export const ThermalPrintModal: React.FC<ThermalPrintModalProps> = ({
     if (
       state.printer.autoPrint &&
       !hardwarePrinter.connected &&
+      hardwarePrinter.transport !== 'bluetooth' &&
       !autoPrintedRef.current &&
       asciiText
     ) {
@@ -76,13 +78,16 @@ export const ThermalPrintModal: React.FC<ThermalPrintModalProps> = ({
       const t = setTimeout(() => window.print(), 180);
       return () => clearTimeout(t);
     }
-  }, [state.printer.autoPrint, hardwarePrinter.connected, asciiText]);
+  }, [state.printer.autoPrint, hardwarePrinter.connected, hardwarePrinter.transport, asciiText]);
 
   const handlePrint = async () => {
+    if (currentJob?.type === 'kot_ticket' && state.printer.kotBuzzer) {
+      playKotPrintSound();
+    }
     if (selectedKot && onReprintKot) {
       onReprintKot(selectedKot.id);
     }
-    if (hardwarePrinter.connected && currentJob) {
+    if ((hardwarePrinter.connected || hardwarePrinter.transport === 'bluetooth') && currentJob) {
       const res = await printJobsSilently([currentJob]);
       if (res.printed) {
         onClose();

@@ -13,9 +13,11 @@ import {
   trackQubillDownloadEvent,
   type BootstrapResponse,
   type LicensingPublicKeyResponse,
+  type QubillOrgRole,
   type QubillOrganization,
   type QubillOutlet,
 } from '../lib/qubillApi';
+import { getRolePermissions, type RolePermissions } from '../lib/roleAccess';
 
 const ACTIVE_OUTLET_STORAGE_PREFIX = 'qubilling_active_outlet_v1_';
 const PENDING_PWA_INSTALL_KEY = 'qubilling_pending_pwa_install_v1';
@@ -82,6 +84,8 @@ export interface AuthContextValue {
   organizations: QubillOrganization[];
   activeOrg: QubillOrganization | null;
   activeOutlet: QubillOutlet | null;
+  activeRole: QubillOrgRole | null;
+  rolePermissions: RolePermissions;
   isPlatformAdmin: boolean;
   isDemoEngine: boolean;
   canBill: boolean;
@@ -304,6 +308,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [bootstrap?.user?.is_demo_engine, isPlatformAdmin]
   );
 
+  const activeRole = activeOrg?.role ?? organizations[0]?.role ?? null;
+  const rolePermissions = useMemo(
+    () => getRolePermissions(activeRole, isDemoEngine),
+    [activeRole, isDemoEngine]
+  );
+
   const canBill = useMemo(() => {
     if (isDemoEngine) return true;
     if (!activeOrg?.license) return true;
@@ -361,6 +371,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         organizations,
         activeOrg,
         activeOutlet,
+        activeRole,
+        rolePermissions,
         isPlatformAdmin,
         isDemoEngine,
         canBill,

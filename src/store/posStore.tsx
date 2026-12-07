@@ -133,6 +133,7 @@ export interface SaveOpenBillParams {
   tableNumber?: number;
   items: PosBillLineInput[];
   discount?: DiscountInput;
+  tipPaise?: number;
   specialInstructions?: string;
 }
 
@@ -143,6 +144,7 @@ export interface CompletePosOrderParams {
   tableNumber?: number;
   items: PosBillLineInput[];
   discount?: DiscountInput;
+  tipPaise?: number;
   paymentMode: PaymentMode;
   cashTenderedPaise?: number;
   specialInstructions?: string;
@@ -195,6 +197,7 @@ export interface PosStoreContextValue {
     paymentMode: PaymentMode;
     cashTenderedPaise?: number;
     discount?: DiscountInput;
+    tipPaise?: number;
   }) => { order: OrderRecord; kots: LocalKotTicket[] } | null;
   cancelPendingOrder: (orderId: string) => void;
   advanceKotStatus: (kotId: string, nextStatus: KotStatus) => void;
@@ -891,7 +894,7 @@ export const PosStoreProvider: React.FC<{
             ? 'Takeaway'
             : matchedTable?.label || `Table ${params.tableNumber ?? 1}`;
 
-        const bill = calculateOrderBill(params.items, prev.pricing, params.discount);
+        const bill = calculateOrderBill(params.items, prev.pricing, params.discount, params.tipPaise ?? 0);
 
         // Compute delta items that have not yet been sent to kitchen
         const prevSentByKey = new Map<string, number>();
@@ -955,6 +958,7 @@ export const PosStoreProvider: React.FC<{
           sgstPaise: bill.sgstPaise,
           totalGstPaise: bill.totalGstPaise,
           gstPercent: prev.pricing.foodGstPercent,
+          tipPaise: bill.tipPaise,
           totalGrossPaise: bill.totalGrossPaise,
           specialInstructions: params.specialInstructions?.trim() || undefined,
           createdAt: existing ? existing.createdAt : now.toISOString(),
@@ -1028,7 +1032,7 @@ export const PosStoreProvider: React.FC<{
             ? 'Takeaway'
             : matchedTable?.label || `Table ${params.tableNumber ?? 1}`;
 
-        const bill = calculateOrderBill(params.items, prev.pricing, params.discount);
+        const bill = calculateOrderBill(params.items, prev.pricing, params.discount, params.tipPaise ?? 0);
         const cashTenderedPaise =
           params.paymentMode === 'cash'
             ? Math.max(bill.totalGrossPaise, params.cashTenderedPaise ?? bill.totalGrossPaise)
@@ -1063,6 +1067,7 @@ export const PosStoreProvider: React.FC<{
           sgstPaise: bill.sgstPaise,
           totalGstPaise: bill.totalGstPaise,
           gstPercent: prev.pricing.foodGstPercent,
+          tipPaise: bill.tipPaise,
           totalGrossPaise: bill.totalGrossPaise,
           paymentMode: params.paymentMode,
           cashTenderedPaise,
@@ -1156,6 +1161,7 @@ export const PosStoreProvider: React.FC<{
           sgstPaise: bill.sgstPaise,
           totalGstPaise: bill.totalGstPaise,
           gstPercent: prev.pricing.foodGstPercent,
+          tipPaise: bill.tipPaise,
           totalGrossPaise: bill.totalGrossPaise,
           specialInstructions: params.specialInstructions?.trim() || undefined,
           createdAt: now.toISOString(),
@@ -1181,6 +1187,7 @@ export const PosStoreProvider: React.FC<{
       paymentMode: PaymentMode;
       cashTenderedPaise?: number;
       discount?: DiscountInput;
+      tipPaise?: number;
     }) => {
       const outcome = commit((prev) => {
         const existing = prev.orders.find((o) => o.id === params.orderId);
@@ -1195,6 +1202,7 @@ export const PosStoreProvider: React.FC<{
         const lineInputs: LineItemInput[] = existing.items.map((i) => ({
           menuItemId: i.menuItemId,
           name: i.name,
+          portion: i.portion,
           quantity: i.quantity,
           unitPricePaise: i.unitPricePaise,
           station: i.station,
@@ -1202,7 +1210,8 @@ export const PosStoreProvider: React.FC<{
           modifiers: i.modifiers,
         }));
 
-        const bill = calculateOrderBill(lineInputs, prev.pricing, params.discount);
+        const effectiveTipPaise = params.tipPaise !== undefined ? params.tipPaise : (existing.tipPaise ?? 0);
+        const bill = calculateOrderBill(lineInputs, prev.pricing, params.discount, effectiveTipPaise);
         const cashTenderedPaise =
           params.paymentMode === 'cash'
             ? Math.max(bill.totalGrossPaise, params.cashTenderedPaise ?? bill.totalGrossPaise)
@@ -1227,6 +1236,7 @@ export const PosStoreProvider: React.FC<{
           sgstPaise: bill.sgstPaise,
           totalGstPaise: bill.totalGstPaise,
           gstPercent: prev.pricing.foodGstPercent,
+          tipPaise: bill.tipPaise,
           totalGrossPaise: bill.totalGrossPaise,
           paymentMode: params.paymentMode,
           cashTenderedPaise,

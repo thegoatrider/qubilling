@@ -31,6 +31,7 @@ import {
 } from '../lib/supabaseSync';
 import { useAuth } from '../store/authStore';
 import { ModifierModal } from '../components/ModifierModal';
+import { triggerHaptic } from '../lib/haptics';
 
 interface GuestCartLine extends LineItemInput {
   cartKey: string;
@@ -84,6 +85,7 @@ export const GuestPage: React.FC = () => {
   const [customizingItem, setCustomizingItem] = useState<MenuItem | null>(null);
   const [bagOpen, setBagOpen] = useState(false);
   const [orderNote, setOrderNote] = useState('');
+  const [tipRupees, setTipRupees] = useState('');
   const [placingOrder, setPlacingOrder] = useState(false);
   const [placeError, setPlaceError] = useState<string | null>(null);
   const [justPlacedOrderNumber, setJustPlacedOrderNumber] = useState<string | null>(null);
@@ -175,13 +177,18 @@ export const GuestPage: React.FC = () => {
     item: MenuItem,
     quantity = 1,
     modifiers?: Array<{ name: string; pricePaise: number }>,
-    specialInstructions?: string
+    specialInstructions?: string,
+    portion?: 'full' | 'half',
+    overridePricePaise?: number
   ) => {
+    const resolvedPortion: 'full' | 'half' = portion || 'full';
     const modSig = (modifiers || [])
       .map((m) => `${m.name}:${m.pricePaise}`)
       .sort()
       .join('|');
-    const cartKey = `${item.id}__${modSig}__${(specialInstructions || '').trim()}`;
+    const cartKey = `${item.id}::${resolvedPortion}__${modSig}__${(specialInstructions || '').trim()}`;
+    const displayName = resolvedPortion === 'half' ? `${item.name} (Half)` : item.name;
+    const unitPricePaise = overridePricePaise ?? item.pricePaise;
     setCart((prev) => {
       const existing = prev.find((l) => l.cartKey === cartKey);
       if (existing) {
@@ -194,9 +201,10 @@ export const GuestPage: React.FC = () => {
         {
           cartKey,
           menuItemId: item.id,
-          name: item.name,
+          name: displayName,
+          portion,
           quantity,
-          unitPricePaise: item.pricePaise,
+          unitPricePaise,
           station: item.station,
           modifiers: modifiers && modifiers.length > 0 ? modifiers : undefined,
           specialInstructions,
@@ -257,7 +265,16 @@ export const GuestPage: React.FC = () => {
     serviceChargeEnabled: false,
   };
 
-  const bill = useMemo(() => calculateOrderBill(cart, pricing), [cart, pricing]);
+  const tipPaise = useMemo(() => {
+    const n = parseFloat(tipRupees);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.round(n * 100);
+  }, [tipRupees]);
+
+  const bill = useMemo(
+    () => calculateOrderBill(cart, pricing, undefined, tipPaise),
+    [cart, pricing, tipPaise]
+  );
   const totalQty = cart.reduce((s, l) => s + l.quantity, 0);
 
   const handlePlaceOrder = async () => {
@@ -270,7 +287,7 @@ export const GuestPage: React.FC = () => {
       const orderNumber = `QR-${suffix}`;
       const orderId = `ord_guest_${now.getTime()}_${Math.random().toString(36).slice(2, 6)}`;
       const lineInputs = cart.map(({ cartKey: _k, ...rest }) => rest);
-      const computed = calculateOrderBill(lineInputs, data.pricing);
+      const computed = calculateOrderBill(lineInputs, data.pricing, undefined, tipPaise);
 
       const newOrder: OrderRecord = {
         id: orderId,
@@ -290,6 +307,7 @@ export const GuestPage: React.FC = () => {
         sgstPaise: computed.sgstPaise,
         totalGstPaise: computed.totalGstPaise,
         gstPercent: data.pricing.foodGstPercent,
+        tipPaise: computed.tipPaise,
         totalGrossPaise: computed.totalGrossPaise,
         specialInstructions: orderNote.trim() || undefined,
         createdAt: now.toISOString(),
@@ -309,8 +327,10 @@ export const GuestPage: React.FC = () => {
       );
       setCart([]);
       setOrderNote('');
+      setTipRupees('');
       setBagOpen(false);
       setJustPlacedOrderNumber(orderNumber);
+      triggerHaptic('success');
     } catch (err: unknown) {
       setPlaceError(
         err instanceof Error ? err.message : 'Could not place order. Please try again.'
@@ -550,11 +570,13 @@ export const GuestPage: React.FC = () => {
             {filteredMenu.map((item) => {
               const qty = itemCountInCart.get(item.id) || 0;
               const hasMods = Boolean(item.modifiers && item.modifiers.length > 0);
+              const hasHalf = Boolean(item.hasHalf && item.halfPricePaise != null);
+              const needsModal = hasMods || hasHalf;
               return (
                 <div
                   key={item.id}
                   onClick={() => {
-                    if (hasMods) setCustomizingItem(item);
+                    if (needsModal) setCustomizingItem(item);
                     else addToCart(item, 1);
                   }}
                   role="button"
@@ -562,7 +584,7 @@ export const GuestPage: React.FC = () => {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      if (hasMods) setCustomizingItem(item);
+                      if (needsModal) setCustomizingItem(item);
                       else addToCart(item, 1);
                     }
                   }}
@@ -600,6 +622,11 @@ export const GuestPage: React.FC = () => {
                       <span className="text-sm font-extrabold text-zinc-900 tabular-nums">
                         {formatPaiseInr(item.pricePaise, true)}
                       </span>
+                      {hasHalf && item.halfPricePaise != null && (
+                        <span className="rounded-md bg-orange-50 px-1.5 py-0.5 text-[11px] font-bold text-[#C2410C] tabular-nums">
+                          Half {formatPaiseInr(item.halfPricePaise, true)}
+                        </span>
+                      )}
                       {hasMods && (
                         <span className="inline-flex items-center gap-1 text-[11px] font-medium text-stone-500">
                           <SlidersHorizontal className="h-3 w-3" />
@@ -685,8 +712,8 @@ export const GuestPage: React.FC = () => {
         <ModifierModal
           item={customizingItem}
           onClose={() => setCustomizingItem(null)}
-          onConfirm={({ item, quantity, modifiers, specialInstructions }) => {
-            addToCart(item, quantity, modifiers, specialInstructions);
+          onConfirm={({ item, portion, unitPricePaise, quantity, modifiers, specialInstructions }) => {
+            addToCart(item, quantity, modifiers, specialInstructions, portion, unitPricePaise);
             setCustomizingItem(null);
           }}
         />
@@ -778,6 +805,41 @@ export const GuestPage: React.FC = () => {
                 className="h-11 w-full rounded-xl border border-stone-200 px-3.5 text-sm outline-none focus:border-[#C2410C]"
               />
 
+              <div className="mb-4">
+                <label className="mb-1.5 block text-xs font-semibold text-stone-600">
+                  Add a Tip (Optional)
+                </label>
+                <div className="flex items-center gap-1.5">
+                  {[0, 20, 50, 100].map((amt) => {
+                    const active = (amt === 0 && tipPaise === 0) || tipPaise === amt * 100;
+                    return (
+                      <button
+                        key={amt}
+                        type="button"
+                        onClick={() => setTipRupees(amt === 0 ? '' : String(amt))}
+                        className={`min-h-[36px] rounded-xl px-3 text-xs font-semibold transition ${
+                          active
+                            ? 'bg-[#C2410C] text-white'
+                            : 'border border-stone-200 bg-white text-stone-600 hover:bg-stone-50'
+                        }`}
+                      >
+                        {amt === 0 ? 'No Tip' : `₹${amt}`}
+                      </button>
+                    );
+                  })}
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={tipRupees}
+                    onChange={(e) => setTipRupees(e.target.value)}
+                    placeholder="Custom ₹"
+                    aria-label="Custom tip in rupees"
+                    className="h-9 min-w-0 flex-1 rounded-xl border border-stone-200 bg-stone-50/70 px-2.5 text-right text-xs font-bold tabular-nums outline-none focus:border-[#C2410C] focus:bg-white"
+                  />
+                </div>
+              </div>
+
               <div className="space-y-1 rounded-xl bg-stone-50 p-3 text-xs text-stone-600 tabular-nums">
                 <div className="flex justify-between">
                   <span>Subtotal</span>
@@ -793,6 +855,12 @@ export const GuestPage: React.FC = () => {
                   <span>GST ({data.pricing.foodGstPercent}%)</span>
                   <span>{formatPaiseInr(bill.totalGstPaise)}</span>
                 </div>
+                {bill.tipPaise > 0 && (
+                  <div className="flex justify-between font-medium text-emerald-700">
+                    <span>Tip</span>
+                    <span>{formatPaiseInr(bill.tipPaise)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between border-t border-stone-200 pt-2 text-base font-extrabold text-zinc-900">
                   <span>Payable at Counter</span>
                   <span>{formatPaiseInr(bill.totalGrossPaise)}</span>

@@ -58,12 +58,17 @@ function parseCsvLines(raw: string): Array<Omit<MenuItem, 'id'>> {
       rawVeg === 'nv'
     );
 
-    const description = parts.slice(4).join(', ').trim();
+    const description = (parts[4] || '').trim();
+    const rawHalf = (parts[5] || '').replace(/[^0-9.]/g, '');
+    const halfNum = rawHalf ? parseFloat(rawHalf) : NaN;
+    const hasHalf = Number.isFinite(halfNum) && halfNum >= 0;
 
     items.push({
       name,
       description: description || `${station.charAt(0).toUpperCase() + station.slice(1)} item`,
       pricePaise: Math.round(priceNum * 100),
+      hasHalf,
+      halfPricePaise: hasHalf ? Math.round(halfNum * 100) : undefined,
       station,
       isVeg,
     });
@@ -91,6 +96,8 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({ onNotify }) 
   // Add item form state
   const [itemName, setItemName] = useState('');
   const [itemPriceRupees, setItemPriceRupees] = useState('');
+  const [itemHasHalf, setItemHasHalf] = useState(false);
+  const [itemHalfPriceRupees, setItemHalfPriceRupees] = useState('');
   const [itemStation, setItemStation] = useState<Station>('food');
   const [itemIsVeg, setItemIsVeg] = useState(true);
   const [itemDesc, setItemDesc] = useState('');
@@ -118,6 +125,9 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({ onNotify }) 
     const priceNum = parseFloat(itemPriceRupees);
     if (!itemName.trim() || !Number.isFinite(priceNum) || priceNum < 0) return;
 
+    const halfPriceNum = parseFloat(itemHalfPriceRupees);
+    if (itemHasHalf && (!Number.isFinite(halfPriceNum) || halfPriceNum < 0)) return;
+
     const validMods = draftMods
       .filter((m) => m.name.trim().length > 0)
       .map((m, idx) => ({
@@ -130,6 +140,8 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({ onNotify }) 
       name: itemName.trim(),
       description: itemDesc.trim() || `${itemStation} item`,
       pricePaise: Math.round(priceNum * 100),
+      hasHalf: itemHasHalf,
+      halfPricePaise: itemHasHalf ? Math.round(halfPriceNum * 100) : undefined,
       station: itemStation,
       isVeg: itemIsVeg,
       modifiers: validMods.length > 0 ? validMods : undefined,
@@ -138,6 +150,8 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({ onNotify }) 
     onNotify(`Added "${itemName.trim()}" to live menu`);
     setItemName('');
     setItemPriceRupees('');
+    setItemHasHalf(false);
+    setItemHalfPriceRupees('');
     setItemDesc('');
     setDraftMods([]);
   };
@@ -363,6 +377,45 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({ onNotify }) 
                 </button>
               </div>
             </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4 rounded-xl border border-stone-200 bg-white px-3.5 py-2.5">
+            <label className="flex cursor-pointer items-center gap-2.5 text-xs font-semibold text-zinc-800">
+              <input
+                type="checkbox"
+                checked={itemHasHalf}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setItemHasHalf(checked);
+                  if (checked && !itemHalfPriceRupees && itemPriceRupees) {
+                    const full = parseFloat(itemPriceRupees);
+                    if (Number.isFinite(full) && full > 0) {
+                      setItemHalfPriceRupees(String(Math.round(full * 0.6)));
+                    }
+                  }
+                }}
+                className="h-4 w-4 rounded border-stone-300 text-[#C2410C] accent-[#C2410C]"
+              />
+              Available in Half portion
+            </label>
+
+            {itemHasHalf && (
+              <div className="flex items-center gap-2">
+                <label className="text-xs font-semibold text-stone-600">
+                  Half Price (₹) *
+                </label>
+                <input
+                  type="number"
+                  required={itemHasHalf}
+                  min="0"
+                  step="1"
+                  value={itemHalfPriceRupees}
+                  onChange={(e) => setItemHalfPriceRupees(e.target.value)}
+                  placeholder="160"
+                  className="h-9 w-28 rounded-lg border border-stone-200 bg-stone-50/70 px-2.5 text-sm font-bold tabular-nums outline-none focus:border-[#C2410C] focus:bg-white"
+                />
+              </div>
+            )}
           </div>
 
           <div>
@@ -635,9 +688,16 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({ onNotify }) 
               </div>
 
               <div className="flex shrink-0 items-center gap-3">
-                <span className="text-sm font-extrabold text-zinc-900 tabular-nums">
-                  {formatPaiseInr(item.pricePaise, true)}
-                </span>
+                <div className="text-right tabular-nums">
+                  <span className="text-sm font-extrabold text-zinc-900">
+                    {formatPaiseInr(item.pricePaise, true)}
+                  </span>
+                  {item.hasHalf && item.halfPricePaise != null && (
+                    <p className="text-[11px] font-semibold text-[#C2410C]">
+                      Half {formatPaiseInr(item.halfPricePaise, true)}
+                    </p>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => {

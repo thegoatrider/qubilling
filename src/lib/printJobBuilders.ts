@@ -30,6 +30,7 @@ export function buildReceiptPrintJob(
     cgstPaise: order.cgstPaise,
     sgstPaise: order.sgstPaise,
     gstPercent: order.gstPercent,
+    tipPaise: order.tipPaise,
     totalGrossPaise: order.totalGrossPaise,
     paymentMode: order.paymentMode,
     cashTenderedPaise: order.cashTenderedPaise,

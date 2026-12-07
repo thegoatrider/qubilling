@@ -31,6 +31,7 @@ export interface StructuredPrintJobData {
   cgstPaise?: number;
   sgstPaise?: number;
   gstPercent?: number;
+  tipPaise?: number;
   totalGrossPaise?: number;
   invoiceNumber?: string;
   gstin?: string;
@@ -250,6 +251,9 @@ export function renderStructuredJobToAscii(
     if (job.sgstPaise !== undefined) {
       lines.push(twoColumnLine(`SGST (${halfRate}%):`, formatRs(job.sgstPaise), width));
     }
+  }
+  if (job.tipPaise && job.tipPaise > 0) {
+    lines.push(twoColumnLine('Tip:', formatRs(job.tipPaise), width));
   }
   lines.push(doubleSeparator);
   if (job.totalGrossPaise !== undefined) {

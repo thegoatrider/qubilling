@@ -26,6 +26,7 @@ export const AppHeader: React.FC = () => {
     organizations,
     activeOrg,
     activeOutlet,
+    rolePermissions,
     isDemoEngine,
     selectOutlet,
     signOut,
@@ -108,36 +109,56 @@ export const AppHeader: React.FC = () => {
   );
 
   const navItems = [
-    {
-      to: '/',
-      label: 'POS',
-      icon: ShoppingBag,
-      badge: pendingGuestCount > 0 ? pendingGuestCount : undefined,
-      badgeColor: 'bg-amber-500 text-white',
-    },
-    {
-      to: '/kitchen',
-      label: 'Kitchen',
-      icon: ChefHat,
-      badge: activeKotsCount > 0 ? activeKotsCount : undefined,
-      badgeColor: 'bg-[#C2410C] text-white',
-    },
-    {
-      to: `/guest?${guestQuery}&table=${guestTableNum}`,
-      label: defaultGuestTable ? `Guest T${guestTableNum}` : 'Guest QR',
-      icon: Smartphone,
-      matchPrefix: '/guest',
-    },
-    {
-      to: '/reports',
-      label: 'Reports',
-      icon: BarChart3,
-    },
-    {
-      to: '/admin',
-      label: 'Admin',
-      icon: Settings,
-    },
+    ...(rolePermissions.canAccessPos
+      ? [
+          {
+            to: '/',
+            label: 'POS',
+            icon: ShoppingBag,
+            badge: pendingGuestCount > 0 ? pendingGuestCount : undefined,
+            badgeColor: 'bg-amber-500 text-white',
+          },
+        ]
+      : []),
+    ...(rolePermissions.canAccessKds
+      ? [
+          {
+            to: '/kitchen',
+            label: 'Kitchen',
+            icon: ChefHat,
+            badge: activeKotsCount > 0 ? activeKotsCount : undefined,
+            badgeColor: 'bg-[#C2410C] text-white',
+          },
+        ]
+      : []),
+    ...(rolePermissions.canAccessGuestQr
+      ? [
+          {
+            to: `/guest?${guestQuery}&table=${guestTableNum}`,
+            label: defaultGuestTable ? `Guest T${guestTableNum}` : 'Guest QR',
+            icon: Smartphone,
+            matchPrefix: '/guest',
+          },
+        ]
+      : []),
+    ...(rolePermissions.canAccessReports
+      ? [
+          {
+            to: '/reports',
+            label: 'Reports',
+            icon: BarChart3,
+          },
+        ]
+      : []),
+    ...(rolePermissions.canAccessAdmin
+      ? [
+          {
+            to: '/admin',
+            label: 'Admin',
+            icon: Settings,
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -151,7 +172,7 @@ export const AppHeader: React.FC = () => {
 
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              {editingName ? (
+              {editingName && rolePermissions.canEditOrgSettings ? (
                 <div className="flex items-center gap-1">
                   <input
                     ref={inputRef}
@@ -179,7 +200,7 @@ export const AppHeader: React.FC = () => {
                     <Check className="h-4 w-4" />
                   </button>
                 </div>
-              ) : (
+              ) : rolePermissions.canEditOrgSettings ? (
                 <button
                   type="button"
                   onClick={() => setEditingName(true)}
@@ -191,6 +212,10 @@ export const AppHeader: React.FC = () => {
                   </span>
                   <Pencil className="h-3.5 w-3.5 shrink-0 text-stone-400 transition group-hover:text-[#C2410C]" />
                 </button>
+              ) : (
+                <span className="max-w-[180px] truncate px-1 py-0.5 text-base font-bold tracking-tight text-zinc-900 sm:max-w-[260px]">
+                  {state.restaurant.name}
+                </span>
               )}
 
               {isDemoEngine && (
@@ -269,16 +294,18 @@ export const AppHeader: React.FC = () => {
               </Link>
             );
           })}
-          <a
-            href="/kitchen"
-            target="_blank"
-            rel="noopener noreferrer"
-            title="Open Kitchen Display in a new tab"
-            className="hidden min-h-[40px] items-center gap-1 rounded-xl border border-stone-200 px-2.5 py-2 text-xs font-medium text-stone-600 transition hover:border-stone-300 hover:bg-stone-50 xl:inline-flex"
-          >
-            <span>Split Tab</span>
-            <ExternalLink className="h-3.5 w-3.5" />
-          </a>
+          {rolePermissions.canAccessKds && rolePermissions.canAccessPos && (
+            <a
+              href="/kitchen"
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Open Kitchen Display in a new tab"
+              className="hidden min-h-[40px] items-center gap-1 rounded-xl border border-stone-200 px-2.5 py-2 text-xs font-medium text-stone-600 transition hover:border-stone-300 hover:bg-stone-50 xl:inline-flex"
+            >
+              <span>Split Tab</span>
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          )}
         </nav>
 
         {/* Right: Demo Reset + Outlet Switcher + Direct Printer Status + Signed-in Account / Sign Out */}
@@ -326,22 +353,37 @@ export const AppHeader: React.FC = () => {
               ))}
             </select>
           )}
-          {hardwarePrinter.connected && (
-            <Link
-              to="/admin"
-              title={`1-click silent printing active: ${hardwarePrinter.deviceName}`}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-700 transition hover:bg-emerald-100"
-            >
-              <Printer className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">
-                {hardwarePrinter.transport === 'bluetooth'
-                  ? 'Bluetooth Ready'
-                  : hardwarePrinter.transport === 'usb'
-                  ? 'USB Ready'
-                  : 'Printer Ready'}
+          {hardwarePrinter.connected &&
+            (rolePermissions.canAccessAdmin ? (
+              <Link
+                to="/admin"
+                title={`1-click silent printing active: ${hardwarePrinter.deviceName}`}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-700 transition hover:bg-emerald-100"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">
+                  {hardwarePrinter.transport === 'bluetooth'
+                    ? 'Bluetooth Ready'
+                    : hardwarePrinter.transport === 'usb'
+                    ? 'USB Ready'
+                    : 'Printer Ready'}
+                </span>
+              </Link>
+            ) : (
+              <span
+                title={`1-click silent printing active: ${hardwarePrinter.deviceName}`}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-700"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">
+                  {hardwarePrinter.transport === 'bluetooth'
+                    ? 'Bluetooth Ready'
+                    : hardwarePrinter.transport === 'usb'
+                    ? 'USB Ready'
+                    : 'Printer Ready'}
+                </span>
               </span>
-            </Link>
-          )}
+            ))}
           {user?.email && (
             <span
               title={user.email}

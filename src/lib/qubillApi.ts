@@ -1,12 +1,12 @@
-const DEFAULT_QUBILL_WEBSITE_URL = 'https://qubill-aadis-projects-bdb5c6e9.vercel.app';
+const DEFAULT_QUBILL_WEBSITE_URL = 'https://billing-platform-gamma.vercel.app';
 
 const rawWebsiteUrl = (import.meta.env.VITE_QUBILL_WEBSITE_URL as string | undefined)?.trim();
 
 export const QUBILL_WEBSITE_URL = (rawWebsiteUrl || DEFAULT_QUBILL_WEBSITE_URL).replace(/\/+$/, '');
 export const QUBILL_SIGNUP_URL = `${QUBILL_WEBSITE_URL}/signup`;
-export const QUBILL_BILLING_URL = `${QUBILL_WEBSITE_URL}/dashboard`;
+export const QUBILL_BILLING_URL = `${QUBILL_WEBSITE_URL}/dashboard/subscription`;
 
-export type QubillOrgRole = 'owner' | 'admin' | 'manager' | 'cashier' | 'staff';
+export type QubillOrgRole = 'owner' | 'admin' | 'manager' | 'cashier' | 'kitchen' | 'staff';
 
 export interface QubillOutlet {
   id: string; // uuid
@@ -34,6 +34,7 @@ export interface QubillSubscription {
   current_period_end: string;
   cancel_at_period_end: boolean;
   days_remaining: number;
+  trial_claimed?: boolean;
 }
 
 export interface QubillLicense {
@@ -43,7 +44,8 @@ export interface QubillLicense {
   status: 'active' | 'grace' | 'expired' | 'revoked';
   effective_status: 'active' | 'grace' | 'expired' | 'revoked';
   can_bill: boolean;
-  allow_data_export: true;
+  allow_data_export: boolean;
+  payment_url?: string;
   max_outlets: number;
   max_devices: number;
   offline_validity_hours: number;

@@ -42,6 +42,7 @@ export interface PeriodReportMetrics {
   discountPaise: number;
   discountedCount: number;
   serviceChargePaise: number;
+  totalTipsPaise: number;
   avgBillPaise: number;
   stockSpendPaise: number;
   netProfitPaise: number;
@@ -298,6 +299,7 @@ export function computePeriodReport(
   let discountPaise = 0;
   let discountedCount = 0;
   let serviceChargePaise = 0;
+  let totalTipsPaise = 0;
 
   const paymentModes: Record<PaymentMode, { count: number; totalPaise: number }> = {
     upi: { count: 0, totalPaise: 0 },
@@ -325,6 +327,7 @@ export function computePeriodReport(
     discountPaise += order.discountPaise;
     if (order.discountPaise > 0) discountedCount++;
     serviceChargePaise += order.serviceChargePaise;
+    totalTipsPaise += order.tipPaise || 0;
 
     if (order.paymentMode) {
       paymentModes[order.paymentMode].count += 1;
@@ -443,6 +446,7 @@ export function computePeriodReport(
     discountPaise,
     discountedCount,
     serviceChargePaise,
+    totalTipsPaise,
     avgBillPaise,
     stockSpendPaise,
     netProfitPaise,

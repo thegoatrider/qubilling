@@ -25,7 +25,7 @@ const GST_PRESETS = [0, 5, 12, 18] as const;
 const SC_PRESETS = [0, 5, 10] as const;
 
 export const AdminPage: React.FC = () => {
-  const { activeOrg, activeOutlet, isDemoEngine } = useAuth();
+  const { activeOrg, activeOutlet, isDemoEngine, rolePermissions } = useAuth();
   const {
     state,
     hardwarePrinter,
@@ -82,7 +82,7 @@ export const AdminPage: React.FC = () => {
   );
 
   const handlePrintTestSlip = async (printerLabel: string) => {
-    if (hardwarePrinter.connected) {
+    if (hardwarePrinter.connected || hardwarePrinter.transport === 'bluetooth') {
       const res = await printJobsSilently([
         buildTestSlipPrintJob(state.restaurant, hardwarePrinter.deviceName || printerLabel),
       ]);
@@ -160,6 +160,7 @@ export const AdminPage: React.FC = () => {
         </section>
       )}
 
+      {rolePermissions.canEditOrgSettings && (
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         {/* 1. Restaurant Identity & GSTIN */}
         <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-2xs">
@@ -431,6 +432,7 @@ export const AdminPage: React.FC = () => {
           </div>
         </section>
       </div>
+      )}
 
       {/* 3. Tables & Customer QR Codes */}
       <AdminTableManager onNotify={showToast} />

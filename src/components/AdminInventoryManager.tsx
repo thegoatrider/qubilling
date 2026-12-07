@@ -1,15 +1,22 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
   IndianRupee,
   Plus,
+  Receipt,
   Search,
   Trash2,
   Wallet,
 } from 'lucide-react';
 import { usePosStore } from '../store/posStore';
 import { formatPaiseInr } from '../lib/pricing-tax-engine';
+import {
+  RECEIPTS_CHANGED_EVENT,
+  countReceiptsByVariable,
+  deleteReceiptsForVariable,
+} from '../lib/receiptStore';
+import { ReceiptGalleryModal } from './ReceiptGalleryModal';
 
 interface AdminInventoryManagerProps {
   onNotify: (msg: string) => void;
@@ -20,6 +27,8 @@ export const AdminInventoryManager: React.FC<AdminInventoryManagerProps> = ({
 }) => {
   const {
     state,
+    ownerId,
+    outletId,
     addStockVariable,
     addStockSpend,
     deleteStockSpendEntry,
@@ -35,6 +44,23 @@ export const AdminInventoryManager: React.FC<AdminInventoryManagerProps> = ({
   const [spendDrafts, setSpendDrafts] = useState<Record<string, string>>({});
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+
+  // On-device receipts (IndexedDB) — keyed the same way as the POS local state
+  const workspaceKey = outletId || ownerId;
+  const [receiptCounts, setReceiptCounts] = useState<Record<string, number>>({});
+  const [receiptsFor, setReceiptsFor] = useState<{ id: string; name: string } | null>(null);
+
+  const refreshReceiptCounts = useCallback(() => {
+    countReceiptsByVariable(workspaceKey)
+      .then(setReceiptCounts)
+      .catch(() => setReceiptCounts({}));
+  }, [workspaceKey]);
+
+  useEffect(() => {
+    refreshReceiptCounts();
+    window.addEventListener(RECEIPTS_CHANGED_EVENT, refreshReceiptCounts);
+    return () => window.removeEventListener(RECEIPTS_CHANGED_EVENT, refreshReceiptCounts);
+  }, [refreshReceiptCounts]);
 
   const totalSpentPaise = useMemo(
     () => state.stockVariables.reduce((sum, v) => sum + v.totalSpentPaise, 0),
@@ -295,8 +321,34 @@ export const AdminInventoryManager: React.FC<AdminInventoryManagerProps> = ({
 
                     <button
                       type="button"
+                      onClick={() => setReceiptsFor({ id: variable.id, name: variable.name })}
+                      title={`Receipts for ${variable.name}`}
+                      aria-label={`Receipts for ${variable.name}`}
+                      className="relative inline-flex h-9 items-center gap-1 rounded-lg border border-stone-200 px-2.5 text-xs font-bold text-stone-600 transition hover:border-[#C2410C] hover:text-[#C2410C]"
+                    >
+                      <Receipt className="h-3.5 w-3.5" />
+                      Receipts
+                      {(receiptCounts[variable.id] || 0) > 0 && (
+                        <span className="rounded-full bg-orange-100 px-1.5 text-[10px] font-extrabold text-[#C2410C] tabular-nums">
+                          {receiptCounts[variable.id]}
+                        </span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => {
+                        const count = receiptCounts[variable.id] || 0;
+                        if (
+                          count > 0 &&
+                          !window.confirm(
+                            `"${variable.name}" has ${count} receipt${count === 1 ? '' : 's'} saved on this device. Delete the variable and its on-device receipts? (Google Drive copies are kept.)`
+                          )
+                        ) {
+                          return;
+                        }
                         deleteStockVariable(variable.id);
+                        void deleteReceiptsForVariable(workspaceKey, variable.id).catch(() => undefined);
                         onNotify(`Deleted variable "${variable.name}"`);
                       }}
                       title={`Delete ${variable.name}`}
@@ -358,6 +410,16 @@ export const AdminInventoryManager: React.FC<AdminInventoryManagerProps> = ({
             );
           })}
         </div>
+      )}
+
+      {receiptsFor && (
+        <ReceiptGalleryModal
+          workspaceKey={workspaceKey}
+          variableId={receiptsFor.id}
+          variableName={receiptsFor.name}
+          onClose={() => setReceiptsFor(null)}
+          onNotify={onNotify}
+        />
       )}
     </section>
   );

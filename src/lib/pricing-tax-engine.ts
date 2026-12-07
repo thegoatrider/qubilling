@@ -15,6 +15,7 @@ export interface ModifierOption {
 export interface LineItemInput {
   menuItemId: string;
   name: string;
+  portion?: 'full' | 'half';
   quantity: number;
   unitPricePaise: number;
   station: Station;
@@ -48,6 +49,7 @@ export interface CalculatedBill {
   cgstPaise: number;
   sgstPaise: number;
   totalGstPaise: number;
+  tipPaise: number;
   totalGrossPaise: number;
   lineItems: Array<
     LineItemInput & {
@@ -70,7 +72,8 @@ export const DEFAULT_PRICING_SETTINGS: PricingSettings = {
 export function calculateOrderBill(
   items: LineItemInput[],
   settings: PricingSettings = DEFAULT_PRICING_SETTINGS,
-  discount?: DiscountInput
+  discount?: DiscountInput,
+  tipPaiseInput = 0
 ): CalculatedBill {
   let subtotalPaise = 0;
 
@@ -116,8 +119,9 @@ export function calculateOrderBill(
   const cgstPaise = Math.round((taxableBasePaise * halfGstRate) / 100);
   const sgstPaise = Math.round((taxableBasePaise * halfGstRate) / 100);
   const totalGstPaise = cgstPaise + sgstPaise;
+  const tipPaise = Math.max(0, Math.round(tipPaiseInput || 0));
 
-  const totalGrossPaise = taxableBasePaise + totalGstPaise;
+  const totalGrossPaise = taxableBasePaise + totalGstPaise + tipPaise;
 
   return {
     subtotalPaise,
@@ -129,6 +133,7 @@ export function calculateOrderBill(
     cgstPaise,
     sgstPaise,
     totalGstPaise,
+    tipPaise,
     totalGrossPaise,
     lineItems: processedItems,
   };

@@ -8,6 +8,8 @@ interface ModifierModalProps {
   onClose: () => void;
   onConfirm: (payload: {
     item: MenuItem;
+    portion?: 'full' | 'half';
+    unitPricePaise: number;
     quantity: number;
     modifiers: Array<{ name: string; pricePaise: number }>;
     specialInstructions?: string;
@@ -19,6 +21,8 @@ export const ModifierModal: React.FC<ModifierModalProps> = ({
   onClose,
   onConfirm,
 }) => {
+  const hasHalfOption = Boolean(item.hasHalf && item.halfPricePaise != null);
+  const [portion, setPortion] = useState<'full' | 'half'>('full');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [quantity, setQuantity] = useState<number>(1);
   const [notes, setNotes] = useState<string>('');
@@ -33,11 +37,17 @@ export const ModifierModal: React.FC<ModifierModalProps> = ({
     selectedIds.includes(m.id)
   );
   const modSum = chosenMods.reduce((s, m) => s + m.pricePaise, 0);
-  const lineTotal = (item.pricePaise + modSum) * quantity;
+  const baseUnitPricePaise =
+    portion === 'half' && hasHalfOption && item.halfPricePaise != null
+      ? item.halfPricePaise
+      : item.pricePaise;
+  const lineTotal = (baseUnitPricePaise + modSum) * quantity;
 
   const handleSubmit = () => {
     onConfirm({
       item,
+      portion: hasHalfOption ? portion : undefined,
+      unitPricePaise: baseUnitPricePaise,
       quantity,
       modifiers: chosenMods.map((m) => ({ name: m.name, pricePaise: m.pricePaise })),
       specialInstructions: notes.trim() || undefined,
@@ -85,6 +95,39 @@ export const ModifierModal: React.FC<ModifierModalProps> = ({
         </div>
 
         <div className="max-h-[60vh] space-y-4 overflow-y-auto px-5 py-4">
+          {hasHalfOption && item.halfPricePaise != null && (
+            <div>
+              <p className="mb-2 text-xs font-semibold tracking-wider text-stone-500 uppercase">
+                Portion Size
+              </p>
+              <div className="grid grid-cols-2 gap-2.5">
+                {(['full', 'half'] as const).map((p) => {
+                  const active = portion === p;
+                  const price = p === 'half' ? item.halfPricePaise! : item.pricePaise;
+                  return (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => setPortion(p)}
+                      className={`flex min-h-[52px] items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition ${
+                        active
+                          ? 'border-[#C2410C] bg-orange-50/70 ring-1 ring-[#C2410C]'
+                          : 'border-stone-200 bg-white hover:border-stone-300'
+                      }`}
+                    >
+                      <span className="text-sm font-bold text-zinc-900 capitalize">
+                        {p}
+                      </span>
+                      <span className="text-sm font-extrabold text-[#C2410C] tabular-nums">
+                        {formatPaiseInr(price, true)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {item.modifiers && item.modifiers.length > 0 && (
             <div>
               <p className="mb-2 text-xs font-semibold tracking-wider text-stone-500 uppercase">

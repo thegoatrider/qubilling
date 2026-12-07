@@ -12,6 +12,8 @@ export interface MenuItem {
   name: string;
   description: string;
   pricePaise: number;
+  hasHalf?: boolean;
+  halfPricePaise?: number;
   station: Station;
   isVeg: boolean;
   popular?: boolean;
@@ -53,6 +55,7 @@ export interface OrderRecord {
     cartKey?: string;
     menuItemId: string;
     name: string;
+    portion?: 'full' | 'half';
     quantity: number;
     sentToKitchenQty?: number;
     unitPricePaise: number;
@@ -72,6 +75,7 @@ export interface OrderRecord {
   sgstPaise: number;
   totalGstPaise: number;
   gstPercent: number;
+  tipPaise?: number;
   totalGrossPaise: number;
   paymentMode?: PaymentMode;
   cashTenderedPaise?: number;

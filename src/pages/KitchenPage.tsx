@@ -10,9 +10,11 @@ import {
   Radio,
   Utensils,
 } from 'lucide-react';
+import { useAuth } from '../store/authStore';
 import { usePosStore } from '../store/posStore';
 import { getNextKotStatus, type LocalKotTicket } from '../lib/kot-router';
 import { buildKotPrintJob } from '../lib/printJobBuilders';
+import { playKotPrintSound } from '../lib/soundEffects';
 import type { KotStatus } from '../lib/kot-state-derivation';
 import type { Station } from '../lib/pricing-tax-engine';
 import { ThermalPrintModal } from '../components/ThermalPrintModal';
@@ -81,6 +83,7 @@ function formatElapsed(createdAtIso: string, nowMs: number, endAtIso?: string): 
 }
 
 export const KitchenPage: React.FC = () => {
+  const { canBill } = useAuth();
   const {
     state,
     hardwarePrinter,
@@ -95,7 +98,11 @@ export const KitchenPage: React.FC = () => {
   const [printToast, setPrintToast] = useState<string | null>(null);
 
   const handlePrintKotClick = async (ticket: LocalKotTicket) => {
-    if (hardwarePrinter.connected) {
+    if (!canBill) return;
+    if (state.printer.kotBuzzer) {
+      playKotPrintSound();
+    }
+    if (hardwarePrinter.connected || hardwarePrinter.transport === 'bluetooth') {
       incrementKotReprint(ticket.id);
       const updated = { ...ticket, reprintCount: (ticket.reprintCount || 0) + 1 };
       const res = await printJobsSilently([buildKotPrintJob(state.restaurant, updated)]);
@@ -294,13 +301,16 @@ export const KitchenPage: React.FC = () => {
                             </span>
                             <button
                               type="button"
+                              disabled={!canBill}
                               onClick={() => void handlePrintKotClick(ticket)}
                               title={
-                                hardwarePrinter.connected
+                                !canBill
+                                  ? 'KDS actions locked — active Qubill plan required'
+                                  : hardwarePrinter.connected
                                   ? 'Reprint KOT directly to connected thermal printer (1 click)'
                                   : 'Preview & print KOT ticket'
                               }
-                              className="flex h-8 w-8 items-center justify-center rounded-lg border border-stone-200 text-stone-600 transition hover:border-stone-300 hover:bg-stone-50 hover:text-zinc-900"
+                              className="flex h-8 w-8 items-center justify-center rounded-lg border border-stone-200 text-stone-600 transition hover:border-stone-300 hover:bg-stone-50 hover:text-zinc-900 disabled:cursor-not-allowed disabled:opacity-40"
                               aria-label={`Print preview ${ticket.kotNumber}`}
                             >
                               <Printer className="h-4 w-4" />
@@ -358,8 +368,12 @@ export const KitchenPage: React.FC = () => {
                           {nextStatus && meta.ctaLabel ? (
                             <button
                               type="button"
-                              onClick={() => advanceKotStatus(ticket.id, nextStatus)}
-                              className={`min-h-[42px] min-w-[136px] rounded-xl px-4 text-sm font-bold shadow-xs transition active:scale-[0.98] ${meta.ctaClass}`}
+                              disabled={!canBill}
+                              onClick={() => {
+                                if (!canBill) return;
+                                advanceKotStatus(ticket.id, nextStatus);
+                              }}
+                              className={`min-h-[42px] min-w-[136px] rounded-xl px-4 text-sm font-bold shadow-xs transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 ${meta.ctaClass}`}
                             >
                               {meta.ctaLabel} →
                             </button>

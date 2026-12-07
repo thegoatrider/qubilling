@@ -353,16 +353,26 @@ export const AppHeader: React.FC = () => {
               ))}
             </select>
           )}
-          {hardwarePrinter.connected &&
+          {(hardwarePrinter.connected || hardwarePrinter.transport === 'bluetooth') &&
             (rolePermissions.canAccessAdmin ? (
               <Link
                 to="/admin"
-                title={`1-click silent printing active: ${hardwarePrinter.deviceName}`}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-700 transition hover:bg-emerald-100"
+                title={
+                  hardwarePrinter.connected
+                    ? `1-click silent printing active: ${hardwarePrinter.deviceName}`
+                    : `Bluetooth printer reconnecting: ${hardwarePrinter.deviceName || 'Printer'}`
+                }
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-bold transition ${
+                  hardwarePrinter.connected
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                    : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                }`}
               >
                 <Printer className="h-3.5 w-3.5" />
                 <span className="hidden md:inline">
-                  {hardwarePrinter.transport === 'bluetooth'
+                  {!hardwarePrinter.connected
+                    ? 'Reconnecting...'
+                    : hardwarePrinter.transport === 'bluetooth'
                     ? 'Bluetooth Ready'
                     : hardwarePrinter.transport === 'usb'
                     ? 'USB Ready'
@@ -371,12 +381,22 @@ export const AppHeader: React.FC = () => {
               </Link>
             ) : (
               <span
-                title={`1-click silent printing active: ${hardwarePrinter.deviceName}`}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-700"
+                title={
+                  hardwarePrinter.connected
+                    ? `1-click silent printing active: ${hardwarePrinter.deviceName}`
+                    : `Bluetooth printer reconnecting: ${hardwarePrinter.deviceName || 'Printer'}`
+                }
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-bold ${
+                  hardwarePrinter.connected
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                    : 'border-amber-200 bg-amber-50 text-amber-800'
+                }`}
               >
                 <Printer className="h-3.5 w-3.5" />
                 <span className="hidden md:inline">
-                  {hardwarePrinter.transport === 'bluetooth'
+                  {!hardwarePrinter.connected
+                    ? 'Reconnecting...'
+                    : hardwarePrinter.transport === 'bluetooth'
                     ? 'Bluetooth Ready'
                     : hardwarePrinter.transport === 'usb'
                     ? 'USB Ready'

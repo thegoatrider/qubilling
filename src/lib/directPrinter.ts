@@ -116,8 +116,9 @@ const BLE_THERMAL_PRINTER_SERVICES = [
 const LAST_BLE_DEVICE_ID_KEY = 'qubilling_last_ble_printer_id_v1';
 const BLE_KEEPALIVE_INTERVAL_MS = 8_000;
 const BLE_CHUNK_SIZE = 20;
-const BLE_CHUNK_DELAY_MS = 30;
-const BLE_RECONNECT_DELAYS_MS = [400, 1200, 2500, 5000];
+const BLE_CHUNK_DELAY_MS = 50;
+const BLE_RECONNECT_INITIAL_DELAY_MS = 800;
+const BLE_RECONNECT_DELAYS_MS = [800, 1500, 2500, 4000, 6000];
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -359,7 +360,10 @@ class DirectThermalPrinterManager {
         this.stopBleTimers();
         return;
       }
-      if (!this.bleDevice.gatt?.connected) {
+      if (
+        !this.bleDevice.gatt?.connected &&
+        (typeof document === 'undefined' || document.visibilityState === 'visible')
+      ) {
         void this.reconnectBle();
       }
     }, BLE_KEEPALIVE_INTERVAL_MS);
@@ -486,7 +490,7 @@ class DirectThermalPrinterManager {
     this.bleReconnectTimer = setTimeout(() => {
       this.bleReconnectTimer = null;
       void this.reconnectBle();
-    }, 350);
+    }, BLE_RECONNECT_INITIAL_DELAY_MS);
   }
 
   public async tryAutoReconnect(baudRate = 9600): Promise<boolean> {
@@ -791,11 +795,13 @@ class DirectThermalPrinterManager {
     }
 
     const task = async () => {
+      const isBluetooth = this.state.transport === 'bluetooth';
       for (const job of jobs) {
         const bytes = buildEscPosBytes(job, options.paperWidth, {
-          cut: options.cut,
-          buzzer: options.buzzer,
-          kickDrawer: options.kickDrawer,
+          // Many portable 58mm BLE printers lack cutters/buzzers and drop GATT on ESC B / GS V
+          cut: isBluetooth && options.paperWidth === 32 ? false : options.cut,
+          buzzer: isBluetooth ? false : options.buzzer,
+          kickDrawer: isBluetooth ? false : options.kickDrawer,
         });
         await this.writeRawBytes(bytes);
       }

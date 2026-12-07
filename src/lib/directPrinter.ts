@@ -115,9 +115,10 @@ const BLE_THERMAL_PRINTER_SERVICES = [
 
 const LAST_BLE_DEVICE_ID_KEY = 'qubilling_last_ble_printer_id_v1';
 const LAST_PRINTER_META_KEY = 'qubilling_last_printer_meta_v1';
-const BLE_KEEPALIVE_INTERVAL_MS = 8_000;
+const BLE_KEEPALIVE_INTERVAL_MS = 15_000;
 const BLE_CHUNK_SIZE = 20;
 const BLE_CHUNK_DELAY_MS = 50;
+const BLE_POST_WRITE_DELAY_MS = 300;
 const BLE_RECONNECT_INITIAL_DELAY_MS = 600;
 const BLE_RECONNECT_DELAYS_MS = [500, 1200, 2500];
 
@@ -233,6 +234,7 @@ class DirectThermalPrinterManager {
   private serialBaudRate = 9600;
 
   private writeQueue: Promise<void> = Promise.resolve();
+  private activeWrites = 0;
   private listeners = new Set<Listener>();
 
   private state: DirectPrinterState = (() => {
@@ -429,6 +431,21 @@ class DirectThermalPrinterManager {
     }
   }
 
+  private async sendBleProbe(): Promise<void> {
+    if (!this.bleDevice?.gatt?.connected || !this.bleWriteChar) {
+      throw new Error('Bluetooth printer is not connected.');
+    }
+    const probe = new Uint8Array([0x1b, 0x40]);
+    const writeChar = this.bleWriteChar;
+    if (writeChar.properties.write) {
+      await writeChar.writeValue(probe);
+    } else if (writeChar.properties.writeWithoutResponse && writeChar.writeValueWithoutResponse) {
+      await writeChar.writeValueWithoutResponse(probe);
+    } else {
+      await writeChar.writeValue(probe);
+    }
+  }
+
   private startBleKeepAlive() {
     if (this.bleKeepAliveTimer) {
       clearInterval(this.bleKeepAliveTimer);
@@ -438,11 +455,40 @@ class DirectThermalPrinterManager {
         this.stopBleTimers();
         return;
       }
-      if (
-        !this.bleDevice.gatt?.connected &&
-        (typeof document === 'undefined' || document.visibilityState === 'visible')
-      ) {
+      const isTabVisible =
+        typeof document === 'undefined' || document.visibilityState === 'visible';
+      if (!isTabVisible) return;
+
+      if (!this.bleDevice.gatt?.connected || !this.bleWriteChar) {
         void this.reconnectBle();
+        return;
+      }
+
+      if (this.state.connected && this.activeWrites === 0 && !this.bleReconnectPromise) {
+        const keepAliveTask = async () => {
+          if (
+            this.manualDisconnect ||
+            !this.bleDevice?.gatt?.connected ||
+            !this.bleWriteChar ||
+            this.bleReconnectPromise
+          ) {
+            return;
+          }
+          try {
+            await this.sendBleProbe();
+          } catch {
+            if (!this.manualDisconnect && this.bleDevice) {
+              await this.reconnectBle(true);
+            }
+          }
+        };
+        this.activeWrites++;
+        const chained = this.writeQueue
+          .then(keepAliveTask)
+          .finally(() => {
+            this.activeWrites--;
+          });
+        this.writeQueue = chained.catch(() => undefined);
       }
     }, BLE_KEEPALIVE_INTERVAL_MS);
   }
@@ -534,8 +580,8 @@ class DirectThermalPrinterManager {
 
   private async reconnectBle(force = false): Promise<boolean> {
     if (this.manualDisconnect || !this.bleDevice) return false;
-    if (!force && this.bleDevice.gatt?.connected && this.bleWriteChar) return true;
     if (this.bleReconnectPromise) return this.bleReconnectPromise;
+    if (!force && this.bleDevice.gatt?.connected && this.bleWriteChar) return true;
 
     this.bleReconnectPromise = (async () => {
       const device = this.bleDevice;
@@ -581,7 +627,7 @@ class DirectThermalPrinterManager {
   }
 
   private scheduleBleReconnect() {
-    if (this.bleReconnectTimer || this.manualDisconnect || !this.bleDevice) return;
+    if (this.bleReconnectPromise || this.bleReconnectTimer || this.manualDisconnect || !this.bleDevice) return;
     this.bleReconnectTimer = setTimeout(() => {
       this.bleReconnectTimer = null;
       void this.reconnectBle();
@@ -882,6 +928,7 @@ class DirectThermalPrinterManager {
         }
       }
     }
+    await delay(BLE_POST_WRITE_DELAY_MS);
   }
 
   private async writeUsbChunks(bytes: Uint8Array): Promise<void> {
@@ -911,15 +958,22 @@ class DirectThermalPrinterManager {
     }
 
     if (this.state.transport === 'bluetooth' && this.bleDevice) {
-      try {
-        await this.writeBleChunks(bytes);
-      } catch (err) {
-        if (this.manualDisconnect || !this.bleDevice) throw err;
-        const ok = await this.reconnectBle(true);
-        if (!ok) throw err;
-        await this.writeBleChunks(bytes);
+      const maxRetries = 2;
+      let lastErr: unknown;
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        try {
+          await this.writeBleChunks(bytes);
+          return;
+        } catch (err) {
+          lastErr = err;
+          if (this.manualDisconnect || !this.bleDevice || attempt === maxRetries) {
+            throw err;
+          }
+          const ok = await this.reconnectBle(true);
+          if (!ok) throw err;
+        }
       }
-      return;
+      throw lastErr;
     }
 
     if (this.state.transport === 'serial' && this.serialPort) {
@@ -947,9 +1001,12 @@ class DirectThermalPrinterManager {
       return { printed: false };
     }
 
-    // Wait for any in-flight startup auto-reconnect before checking connection
+    // Wait for any in-flight startup auto-reconnect or BLE reconnect before checking connection
     if (this.autoReconnectPromise) {
       await this.autoReconnectPromise;
+    }
+    if (this.bleReconnectPromise) {
+      await this.bleReconnectPromise;
     }
 
     // Attempt silent reconnect if printer was previously paired and not manually disconnected
@@ -989,6 +1046,19 @@ class DirectThermalPrinterManager {
 
     const task = async () => {
       const isBluetooth = this.state.transport === 'bluetooth';
+      if (isBluetooth) {
+        try {
+          await this.sendBleProbe();
+        } catch {
+          if (this.manualDisconnect || !this.bleDevice) {
+            throw new Error('Bluetooth printer is not connected.');
+          }
+          const ok = await this.reconnectBle(true);
+          if (!ok || !this.bleWriteChar) {
+            throw new Error(this.state.lastError || 'Bluetooth printer is not connected.');
+          }
+        }
+      }
       for (const job of jobs) {
         const bytes = buildEscPosBytes(job, options.paperWidth, {
           // Many portable 58mm BLE printers lack cutters/buzzers and drop GATT on ESC B / GS V
@@ -1001,7 +1071,12 @@ class DirectThermalPrinterManager {
     };
 
     try {
-      const chained = this.writeQueue.then(task);
+      this.activeWrites++;
+      const chained = this.writeQueue
+        .then(task)
+        .finally(() => {
+          this.activeWrites--;
+        });
       this.writeQueue = chained.catch(() => undefined);
       await chained;
       this.updateState({ lastError: null });

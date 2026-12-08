@@ -253,11 +253,13 @@ export const PosStoreProvider: React.FC<{
   const channelRef = useRef<BroadcastChannel | null>(null);
   const tabIdRef = useRef<string>(`tab_${Math.random().toString(36).slice(2, 9)}`);
   const inFlightWritesRef = useRef<number>(0);
+  const writeEpochRef = useRef<number>(0);
 
   // Queue background Supabase write safely with offline fallback
   const runCloudWrite = useCallback(
     (task: () => Promise<void>) => {
       if (!isSupabaseConfigured || !scope.ownerId) return;
+      writeEpochRef.current += 1;
       const dirtyKey = getDirtyKey(workspaceKey);
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         try {
@@ -301,6 +303,7 @@ export const PosStoreProvider: React.FC<{
     const hydrateFromCloud = async () => {
       if (hydrating || inFlightWritesRef.current > 0) return;
       hydrating = true;
+      const startEpoch = writeEpochRef.current;
       try {
         const hasPendingOfflineWrites = localStorage.getItem(dirtyKey) === '1';
         if (hasPendingOfflineWrites) {
@@ -315,7 +318,14 @@ export const PosStoreProvider: React.FC<{
         }
 
         const remote = await fetchFullStateFromSupabase(scope);
-        if (cancelled) return;
+        if (
+          cancelled ||
+          inFlightWritesRef.current > 0 ||
+          writeEpochRef.current !== startEpoch ||
+          localStorage.getItem(dirtyKey) === '1'
+        ) {
+          return;
+        }
         const isCompletelyEmpty =
           remote !== null &&
           remote.menu.length === 0 &&
@@ -419,6 +429,7 @@ export const PosStoreProvider: React.FC<{
   // Persist & broadcast helper scoped to this outlet workspace
   const commit = useCallback(
     <T,>(updater: (prev: PersistedDemoState) => { next: PersistedDemoState; result: T }): T => {
+      writeEpochRef.current += 1;
       const latest = loadState(workspaceKey, defaultProfile, isDemoEngine);
       const { next, result } = updater(latest);
       saveState(workspaceKey, next);

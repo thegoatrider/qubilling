@@ -338,6 +338,18 @@ export async function fetchFullStateFromSupabase(
   if (settingsRes.error) {
     throw new Error(settingsRes.error.message);
   }
+  if (menuRes.error) {
+    throw new Error(menuRes.error.message);
+  }
+  if (invRes.error) {
+    throw new Error(invRes.error.message);
+  }
+  if (ordersRes.error) {
+    throw new Error(ordersRes.error.message);
+  }
+  if (kotsRes.error) {
+    throw new Error(kotsRes.error.message);
+  }
   if (!settingsRes.data) {
     return null; // Brand-new outlet — initialize blank settings
   }
@@ -437,10 +449,7 @@ export async function pushFullStateToSupabase(
     if (invRes.error) throw new Error(invRes.error.message);
   }
   if (state.orders.length > 0) {
-    const ordersRes = await supabase
-      .from('orders')
-      .upsert(state.orders.map((o) => toOrderRow(scope, o)));
-    if (ordersRes.error) throw new Error(ordersRes.error.message);
+    await upsertOrdersRows(state.orders.map((o) => toOrderRow(scope, o)));
   }
   if (state.kots.length > 0) {
     const kotsRes = await supabase
@@ -461,6 +470,25 @@ export async function syncSettingsToSupabase(
   if (error) throw new Error(error.message);
 }
 
+/**
+ * Upserts order rows and gracefully falls back if the remote `orders` table
+ * does not yet have the `tip_paise` column from migration 202612050001.
+ */
+async function upsertOrdersRows(
+  rows: ReturnType<typeof toOrderRow>[]
+): Promise<void> {
+  if (!supabase || rows.length === 0) return;
+  const { error } = await supabase.from('orders').upsert(rows);
+  if (!error) return;
+  if (error.message && error.message.includes('tip_paise')) {
+    const legacyRows = rows.map(({ tip_paise: _tip, ...rest }) => rest);
+    const retry = await supabase.from('orders').upsert(legacyRows);
+    if (retry.error) throw new Error(retry.error.message);
+    return;
+  }
+  throw new Error(error.message);
+}
+
 export async function syncOrderAndKotsToSupabase(
   scope: TenantScope,
   state: PersistedDemoState,
@@ -468,10 +496,16 @@ export async function syncOrderAndKotsToSupabase(
   kotsToUpsert: LocalKotTicket[] = []
 ): Promise<void> {
   if (!supabase || !scope.ownerId) return;
-  await supabase.from('restaurant_settings').upsert(toSettingsRow(scope, state));
-  await supabase.from('orders').upsert(toOrderRow(scope, order));
+  const settingsRes = await supabase
+    .from('restaurant_settings')
+    .upsert(toSettingsRow(scope, state));
+  if (settingsRes.error) throw new Error(settingsRes.error.message);
+  await upsertOrdersRows([toOrderRow(scope, order)]);
   if (kotsToUpsert.length > 0) {
-    await supabase.from('kots').upsert(kotsToUpsert.map((k) => toKotRow(scope, k)));
+    const kotsRes = await supabase
+      .from('kots')
+      .upsert(kotsToUpsert.map((k) => toKotRow(scope, k)));
+    if (kotsRes.error) throw new Error(kotsRes.error.message);
   }
 }
 
@@ -480,7 +514,7 @@ export async function syncOrdersBatchToSupabase(
   orders: OrderRecord[]
 ): Promise<void> {
   if (!supabase || !scope.ownerId || orders.length === 0) return;
-  await supabase.from('orders').upsert(orders.map((o) => toOrderRow(scope, o)));
+  await upsertOrdersRows(orders.map((o) => toOrderRow(scope, o)));
 }
 
 export async function syncKotToSupabase(
@@ -488,7 +522,8 @@ export async function syncKotToSupabase(
   kot: LocalKotTicket
 ): Promise<void> {
   if (!supabase || !scope.ownerId) return;
-  await supabase.from('kots').upsert(toKotRow(scope, kot));
+  const { error } = await supabase.from('kots').upsert(toKotRow(scope, kot));
+  if (error) throw new Error(error.message);
 }
 
 export async function syncMenuReplaceToSupabase(
@@ -497,9 +532,13 @@ export async function syncMenuReplaceToSupabase(
 ): Promise<void> {
   if (!supabase || !scope.ownerId) return;
   const { column, value } = getScopeFilterColumn(scope);
-  await supabase.from('menu_items').delete().eq(column, value);
+  const delRes = await supabase.from('menu_items').delete().eq(column, value);
+  if (delRes.error) throw new Error(delRes.error.message);
   if (menu.length > 0) {
-    await supabase.from('menu_items').upsert(menu.map((m, i) => toMenuRow(scope, m, i)));
+    const upsertRes = await supabase
+      .from('menu_items')
+      .upsert(menu.map((m, i) => toMenuRow(scope, m, i)));
+    if (upsertRes.error) throw new Error(upsertRes.error.message);
   }
 }
 
@@ -509,7 +548,10 @@ export async function syncMenuItemUpsertToSupabase(
   sortOrder = 0
 ): Promise<void> {
   if (!supabase || !scope.ownerId) return;
-  await supabase.from('menu_items').upsert(toMenuRow(scope, item, sortOrder));
+  const { error } = await supabase
+    .from('menu_items')
+    .upsert(toMenuRow(scope, item, sortOrder));
+  if (error) throw new Error(error.message);
 }
 
 export async function syncMenuItemDeleteToSupabase(
@@ -518,7 +560,12 @@ export async function syncMenuItemDeleteToSupabase(
 ): Promise<void> {
   if (!supabase || !scope.ownerId) return;
   const { column, value } = getScopeFilterColumn(scope);
-  await supabase.from('menu_items').delete().eq(column, value).eq('id', menuItemId);
+  const { error } = await supabase
+    .from('menu_items')
+    .delete()
+    .eq(column, value)
+    .eq('id', menuItemId);
+  if (error) throw new Error(error.message);
 }
 
 export async function syncStockVariableUpsertToSupabase(
@@ -530,7 +577,8 @@ export async function syncStockVariableUpsertToSupabase(
     toStockVariableRow(scope, variable),
     ...variable.entries.map((entry) => toStockSpendEntryRow(scope, variable.id, entry)),
   ];
-  await supabase.from('inventory_items').upsert(rows);
+  const { error } = await supabase.from('inventory_items').upsert(rows);
+  if (error) throw new Error(error.message);
 }
 
 export async function syncStockSpendEntryUpsertToSupabase(
@@ -539,12 +587,13 @@ export async function syncStockSpendEntryUpsertToSupabase(
   entry: StockSpendEntry
 ): Promise<void> {
   if (!supabase || !scope.ownerId) return;
-  await supabase
+  const { error } = await supabase
     .from('inventory_items')
     .upsert([
       toStockVariableRow(scope, variable),
       toStockSpendEntryRow(scope, variable.id, entry),
     ]);
+  if (error) throw new Error(error.message);
 }
 
 export async function syncStockSpendEntryDeleteToSupabase(
@@ -554,8 +603,16 @@ export async function syncStockSpendEntryDeleteToSupabase(
 ): Promise<void> {
   if (!supabase || !scope.ownerId) return;
   const { column, value } = getScopeFilterColumn(scope);
-  await supabase.from('inventory_items').delete().eq(column, value).eq('id', entryId);
-  await supabase.from('inventory_items').upsert(toStockVariableRow(scope, variable));
+  const delRes = await supabase
+    .from('inventory_items')
+    .delete()
+    .eq(column, value)
+    .eq('id', entryId);
+  if (delRes.error) throw new Error(delRes.error.message);
+  const upsertRes = await supabase
+    .from('inventory_items')
+    .upsert(toStockVariableRow(scope, variable));
+  if (upsertRes.error) throw new Error(upsertRes.error.message);
 }
 
 export async function syncStockVariableDeleteToSupabase(
@@ -564,13 +621,19 @@ export async function syncStockVariableDeleteToSupabase(
 ): Promise<void> {
   if (!supabase || !scope.ownerId) return;
   const { column, value } = getScopeFilterColumn(scope);
-  await supabase
+  const delSpend = await supabase
     .from('inventory_items')
     .delete()
     .eq(column, value)
     .eq('category', STOCK_SPEND_CATEGORY)
     .eq('unit', variableId);
-  await supabase.from('inventory_items').delete().eq(column, value).eq('id', variableId);
+  if (delSpend.error) throw new Error(delSpend.error.message);
+  const delVar = await supabase
+    .from('inventory_items')
+    .delete()
+    .eq(column, value)
+    .eq('id', variableId);
+  if (delVar.error) throw new Error(delVar.error.message);
 }
 
 function createVisibilityAwarePoller(

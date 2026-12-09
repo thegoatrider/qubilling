@@ -137,12 +137,29 @@ function mapStaffRow(row: Record<string, unknown>): StaffMember {
 export async function listStaffMembers(organizationId: string): Promise<StaffMember[]> {
   if (!supabase || !organizationId) return [];
 
+  const { data: rpcData, error: rpcError } = await supabase.rpc('qubilling_list_staff_members', {
+    p_organization_id: organizationId,
+  });
+
+  if (!rpcError && Array.isArray(rpcData)) {
+    return (rpcData as Record<string, unknown>[]).map(mapStaffRow);
+  }
+
+  if (rpcError && !isRpcMissingError(rpcError)) {
+    throw new Error(rpcError.message || 'Failed to load staff members');
+  }
+
   const { data, error } = await supabase
     .from('organization_members')
     .select('*')
     .eq('organization_id', organizationId);
 
   if (error) {
+    if (error.code === '42P17' || (error.message || '').toLowerCase().includes('infinite recursion')) {
+      throw new Error(
+        'Database RLS setup needed: run supabase/migrations/202612090001_qubilling_outlets_and_staff_rbac.sql in Supabase SQL Editor.'
+      );
+    }
     throw new Error(error.message || 'Failed to load staff members');
   }
 

@@ -37,7 +37,27 @@ CREATE INDEX IF NOT EXISTS idx_org_members_org_email
 CREATE INDEX IF NOT EXISTS idx_org_members_user_id
   ON public.organization_members (user_id);
 
--- 2. RLS policies for public.organizations & public.outlets (Owner/Admin can manage)
+-- 2. Non-recursive SECURITY DEFINER helper for Owner/Admin checks
+CREATE OR REPLACE FUNCTION public.qubilling_is_org_admin(p_org_id uuid)
+RETURNS boolean
+LANGUAGE sql
+SECURITY DEFINER
+STABLE
+SET search_path = public
+AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.organizations org
+    WHERE org.id = p_org_id AND org.owner_id = auth.uid()
+  ) OR EXISTS (
+    SELECT 1 FROM public.organization_members m
+    WHERE m.organization_id = p_org_id
+      AND m.user_id = auth.uid()
+      AND coalesce(m.is_active, true) = true
+      AND m.role IN ('owner', 'admin')
+  );
+$$;
+
+-- 3. RLS policies for public.organizations & public.outlets (Owner/Admin can manage)
 DROP POLICY IF EXISTS "qubilling_orgs_owner_insert" ON public.organizations;
 CREATE POLICY "qubilling_orgs_owner_insert"
   ON public.organizations
@@ -54,10 +74,7 @@ CREATE POLICY "qubilling_outlets_select"
   TO authenticated
   USING (
     private.is_org_member(organization_id)
-    OR EXISTS (
-      SELECT 1 FROM public.organizations org
-      WHERE org.id = outlets.organization_id AND org.owner_id = (select auth.uid())
-    )
+    OR public.qubilling_is_org_admin(organization_id)
   );
 
 DROP POLICY IF EXISTS "qubilling_outlets_manage" ON public.outlets;
@@ -65,34 +82,10 @@ CREATE POLICY "qubilling_outlets_manage"
   ON public.outlets
   FOR ALL
   TO authenticated
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.organizations org
-      WHERE org.id = outlets.organization_id AND org.owner_id = (select auth.uid())
-    )
-    OR EXISTS (
-      SELECT 1 FROM public.organization_members m
-      WHERE m.organization_id = outlets.organization_id
-        AND m.user_id = (select auth.uid())
-        AND m.is_active = true
-        AND m.role IN ('owner', 'admin')
-    )
-  )
-  WITH CHECK (
-    EXISTS (
-      SELECT 1 FROM public.organizations org
-      WHERE org.id = outlets.organization_id AND org.owner_id = (select auth.uid())
-    )
-    OR EXISTS (
-      SELECT 1 FROM public.organization_members m
-      WHERE m.organization_id = outlets.organization_id
-        AND m.user_id = (select auth.uid())
-        AND m.is_active = true
-        AND m.role IN ('owner', 'admin')
-    )
-  );
+  USING (public.qubilling_is_org_admin(organization_id))
+  WITH CHECK (public.qubilling_is_org_admin(organization_id));
 
--- 3. RLS policies for public.organization_members
+-- 4. Non-recursive RLS policies for public.organization_members
 ALTER TABLE public.organization_members ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "qubilling_org_members_select" ON public.organization_members;
@@ -102,17 +95,7 @@ CREATE POLICY "qubilling_org_members_select"
   TO authenticated
   USING (
     user_id = (select auth.uid())
-    OR EXISTS (
-      SELECT 1 FROM public.organizations org
-      WHERE org.id = organization_members.organization_id AND org.owner_id = (select auth.uid())
-    )
-    OR EXISTS (
-      SELECT 1 FROM public.organization_members m
-      WHERE m.organization_id = organization_members.organization_id
-        AND m.user_id = (select auth.uid())
-        AND m.is_active = true
-        AND m.role IN ('owner', 'admin')
-    )
+    OR public.qubilling_is_org_admin(organization_id)
   );
 
 DROP POLICY IF EXISTS "qubilling_org_members_manage" ON public.organization_members;
@@ -120,32 +103,28 @@ CREATE POLICY "qubilling_org_members_manage"
   ON public.organization_members
   FOR ALL
   TO authenticated
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.organizations org
-      WHERE org.id = organization_members.organization_id AND org.owner_id = (select auth.uid())
-    )
-    OR EXISTS (
-      SELECT 1 FROM public.organization_members m
-      WHERE m.organization_id = organization_members.organization_id
-        AND m.user_id = (select auth.uid())
-        AND m.is_active = true
-        AND m.role IN ('owner', 'admin')
-    )
-  )
-  WITH CHECK (
-    EXISTS (
-      SELECT 1 FROM public.organizations org
-      WHERE org.id = organization_members.organization_id AND org.owner_id = (select auth.uid())
-    )
-    OR EXISTS (
-      SELECT 1 FROM public.organization_members m
-      WHERE m.organization_id = organization_members.organization_id
-        AND m.user_id = (select auth.uid())
-        AND m.is_active = true
-        AND m.role IN ('owner', 'admin')
-    )
-  );
+  USING (public.qubilling_is_org_admin(organization_id))
+  WITH CHECK (public.qubilling_is_org_admin(organization_id));
+
+-- 5. RPC: List staff members for an organization (bypasses RLS recursion)
+CREATE OR REPLACE FUNCTION public.qubilling_list_staff_members(p_organization_id uuid)
+RETURNS SETOF public.organization_members
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'Authentication required';
+  END IF;
+  IF NOT public.qubilling_is_org_admin(p_organization_id) THEN
+    RAISE EXCEPTION 'Only organization owners or admins can list staff';
+  END IF;
+  RETURN QUERY
+  SELECT * FROM public.organization_members
+  WHERE organization_id = p_organization_id;
+END;
+$$;
 
 -- 4. RPC: Create or update a staff member in an organization/outlet
 CREATE OR REPLACE FUNCTION public.qubilling_upsert_staff_member(

@@ -254,6 +254,32 @@ export const PosStoreProvider: React.FC<{
   const tabIdRef = useRef<string>(`tab_${Math.random().toString(36).slice(2, 9)}`);
   const inFlightWritesRef = useRef<number>(0);
   const writeEpochRef = useRef<number>(0);
+  const lastAppliedProfileRef = useRef<string>('');
+
+  // Reflect backend restaurant profile updates (on login, launch, resume, 30m refresh)
+  useEffect(() => {
+    const nextName = defaultProfile?.name?.trim() || '';
+    const nextAddress = defaultProfile?.address?.trim() || '';
+    const nextGstin = defaultProfile?.gstin?.trim() || '';
+    const signature = `${nextName}|${nextAddress}|${nextGstin}`;
+    if (!nextName && !nextAddress && !nextGstin) return;
+    if (lastAppliedProfileRef.current === '') {
+      lastAppliedProfileRef.current = signature;
+      return;
+    }
+    if (lastAppliedProfileRef.current === signature) return;
+    lastAppliedProfileRef.current = signature;
+
+    setState((prev) => ({
+      ...prev,
+      restaurant: {
+        ...prev.restaurant,
+        ...(nextName ? { name: nextName } : {}),
+        ...(nextAddress ? { address: nextAddress } : {}),
+        ...(nextGstin ? { gstin: nextGstin } : {}),
+      },
+    }));
+  }, [defaultProfile?.name, defaultProfile?.address, defaultProfile?.gstin]);
 
   // Queue background Supabase write safely with offline fallback
   const runCloudWrite = useCallback(

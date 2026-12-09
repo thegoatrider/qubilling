@@ -1,11 +1,12 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { AlertTriangle, ExternalLink } from 'lucide-react';
+import { AlertTriangle, ExternalLink, X } from 'lucide-react';
 import { AuthProvider, useAuth } from './store/authStore';
 import { PosStoreProvider } from './store/posStore';
 import { QUBILL_BILLING_URL } from './lib/qubillApi';
 import { AppHeader } from './components/AppHeader';
 import { PaywallScreen } from './components/PaywallScreen';
+import { SubscriptionLockScreen } from './components/SubscriptionLockScreen';
 import { PosPage } from './pages/PosPage';
 import { KitchenPage } from './pages/KitchenPage';
 import { GuestPage } from './pages/GuestPage';
@@ -25,7 +26,13 @@ const ProtectedStaffApp: React.FC = () => {
     rolePermissions,
     isDemoEngine,
     canBill,
+    subscriptionCache,
+    subscriptionAccess,
+    subscriptionChecking,
+    refreshSubscription,
   } = useAuth();
+
+  const [expiryBannerDismissed, setExpiryBannerDismissed] = useState(false);
 
   const effectiveOwnerId = activeOrg?.owner_id || user?.id || '';
   const organizationId = activeOrg?.id ?? null;
@@ -43,14 +50,27 @@ const ProtectedStaffApp: React.FC = () => {
       .filter((part): part is string => Boolean(part && part.trim()))
       .join(', ');
 
-    return {
-      name: activeOutlet?.name?.trim() || activeOrg?.name?.trim() || metaName,
-      address: outletAddress || undefined,
-      gstin: activeOutlet?.gstin?.trim() || activeOrg?.gstin?.trim() || undefined,
-    };
-  }, [user?.user_metadata, activeOrg, activeOutlet]);
+    const subRest = subscriptionCache?.restaurant;
 
-  if (loading || (user && bootstrapLoading && !bootstrap)) {
+    return {
+      name:
+        subRest?.name?.trim() ||
+        activeOutlet?.name?.trim() ||
+        activeOrg?.name?.trim() ||
+        metaName,
+      address: subRest?.address?.trim() || outletAddress || undefined,
+      gstin:
+        subRest?.gstin?.trim() ||
+        activeOutlet?.gstin?.trim() ||
+        activeOrg?.gstin?.trim() ||
+        undefined,
+    };
+  }, [user?.user_metadata, activeOrg, activeOutlet, subscriptionCache]);
+
+  if (
+    loading ||
+    (user && ((bootstrapLoading && !bootstrap) || (subscriptionChecking && !subscriptionCache)))
+  ) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F7F6F3]">
         <div className="text-center">
@@ -69,7 +89,20 @@ const ProtectedStaffApp: React.FC = () => {
 
   const license = activeOrg?.license ?? null;
   const subscription = activeOrg?.subscription ?? null;
+  const isSubscriptionLocked = !isDemoEngine && !subscriptionAccess.allowed;
   const isPaywalled = !isDemoEngine && !canBill;
+  const showExpiryBanner =
+    !isDemoEngine &&
+    !isSubscriptionLocked &&
+    subscriptionAccess.showExpiryBanner &&
+    !expiryBannerDismissed;
+  const formattedExpiryDate = subscriptionAccess.expiresAt
+    ? new Date(subscriptionAccess.expiresAt).toLocaleDateString(undefined, {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      })
+    : null;
   const showGraceBanner =
     !isDemoEngine &&
     canBill &&
@@ -89,6 +122,31 @@ const ProtectedStaffApp: React.FC = () => {
     >
       <div className="min-h-screen bg-[#F7F6F3] text-zinc-900">
         <AppHeader />
+        {showExpiryBanner && formattedExpiryDate && (
+          <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-900">
+            <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                <span>
+                  Your subscription expires on <strong>{formattedExpiryDate}</strong>
+                  {subscriptionAccess.daysRemaining !== null
+                    ? ` (${subscriptionAccess.daysRemaining} day${
+                        subscriptionAccess.daysRemaining === 1 ? '' : 's'
+                      } remaining).`
+                    : '.'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setExpiryBannerDismissed(true)}
+                className="rounded-md p-1 text-amber-700 transition hover:bg-amber-100"
+                aria-label="Dismiss expiry warning"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
         {showGraceBanner && (
           <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-900">
             <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2">
@@ -112,7 +170,16 @@ const ProtectedStaffApp: React.FC = () => {
           </div>
         )}
         <main>
-          <Routes>
+          {isSubscriptionLocked ? (
+            <SubscriptionLockScreen
+              reason={subscriptionAccess.reason}
+              planName={subscriptionAccess.planName}
+              expiresAt={subscriptionAccess.expiresAt}
+              checking={subscriptionChecking}
+              onRetry={() => void refreshSubscription()}
+            />
+          ) : (
+            <Routes>
             <Route
               path="/"
               element={
@@ -161,6 +228,7 @@ const ProtectedStaffApp: React.FC = () => {
             />
             <Route path="*" element={<Navigate to={rolePermissions.homeRoute} replace />} />
           </Routes>
+          )}
         </main>
       </div>
     </PosStoreProvider>

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Printer, Receipt, UtensilsCrossed, X } from 'lucide-react';
+import { Bluetooth, Printer, Receipt, RefreshCw, UtensilsCrossed, X } from 'lucide-react';
+import { directPrinter, type BluetoothPrinterCandidate } from '../lib/directPrinter';
 import { renderStructuredJobToAscii, type StructuredPrintJobData } from '../lib/escpos';
 import {
   buildKotPrintJob,
@@ -48,6 +49,7 @@ export const ThermalPrintModal: React.FC<ThermalPrintModalProps> = ({
       ? kots[0].id
       : initialTab
   );
+  const [showNativePicker, setShowNativePicker] = useState(false);
   const autoPrintedRef = useRef(false);
 
   const selectedKot = useMemo(
@@ -214,6 +216,10 @@ export const ThermalPrintModal: React.FC<ThermalPrintModalProps> = ({
                       return;
                     }
                   }
+                  if (directPrinter.isNativeAndroidBluetooth()) {
+                    setShowNativePicker(true);
+                    return;
+                  }
                   const ok =
                     saved?.transport === 'usb'
                       ? await connectUsbPrinter()
@@ -241,6 +247,179 @@ export const ThermalPrintModal: React.FC<ThermalPrintModalProps> = ({
             <Printer className="h-4 w-4" />
             Print {paperLabel} Slip
           </button>
+        </div>
+      </div>
+
+      {showNativePicker && currentJob && (
+        <NativeBluetoothPickerModal
+          onClose={() => setShowNativePicker(false)}
+          onConnected={async () => {
+            setShowNativePicker(false);
+            const res = await printJobsSilently([currentJob]);
+            if (res.printed) onClose();
+          }}
+        />
+      )}
+    </div>
+  );
+};
+
+export const NativeBluetoothPickerModal: React.FC<{
+  onConnected: () => void | Promise<void>;
+  onClose: () => void;
+}> = ({ onConnected, onClose }) => {
+  const [classicDevices, setClassicDevices] = useState<BluetoothPrinterCandidate[]>([]);
+  const [bleDevices, setBleDevices] = useState<BluetoothPrinterCandidate[]>([]);
+  const [scanningBle, setScanningBle] = useState(false);
+  const [connectingId, setConnectingId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadPrinters = async () => {
+    setError(null);
+    setBleDevices([]);
+    try {
+      const paired = await directPrinter.listPairedClassicPrinters();
+      setClassicDevices(paired);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load paired Bluetooth printers.');
+    }
+    setScanningBle(true);
+    try {
+      await directPrinter.scanBlePrinters((dev) => {
+        setBleDevices((prev) => (prev.some((p) => p.id === dev.id) ? prev : [...prev, dev]));
+      }, 6000);
+    } catch (err) {
+      setError((prev) => prev || (err instanceof Error ? err.message : 'BLE scan failed.'));
+    } finally {
+      setScanningBle(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadPrinters();
+    return () => {
+      void directPrinter.stopBleScan();
+    };
+  }, []);
+
+  const handleSelect = async (device: BluetoothPrinterCandidate) => {
+    setConnectingId(device.id);
+    setError(null);
+    const ok = await directPrinter.connectPrinterCandidate(device);
+    setConnectingId(null);
+    if (ok) {
+      await onConnected();
+    } else {
+      setError(directPrinter.getState().lastError || `Could not connect to ${device.name}.`);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Select Bluetooth Printer"
+    >
+      <div className="flex max-h-[85vh] w-full max-w-md flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+        <div className="flex items-center justify-between border-b border-stone-200 px-4 py-3.5">
+          <div className="flex items-center gap-2">
+            <Bluetooth className="h-4 w-4 text-[#C2410C]" />
+            <h3 className="text-sm font-bold text-zinc-900">Select Bluetooth Printer</h3>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={scanningBle || Boolean(connectingId)}
+              onClick={() => void loadPrinters()}
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-stone-200 px-2.5 text-xs font-semibold text-zinc-700 hover:bg-stone-50 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${scanningBle ? 'animate-spin' : ''}`} />
+              {scanningBle ? 'Scanning...' : 'Rescan'}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-stone-500 hover:bg-stone-100"
+              aria-label="Close"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        <p className="border-b border-stone-100 bg-stone-50 px-4 py-2 text-xs text-stone-600">
+          Classic printers must be paired in Android Bluetooth settings first.
+        </p>
+
+        {error && (
+          <div className="mx-4 mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-950">
+            {error}
+          </div>
+        )}
+
+        <div className="thin-scroll flex-1 space-y-4 overflow-y-auto p-4">
+          <div>
+            <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-stone-500">
+              Paired (Classic)
+            </p>
+            {classicDevices.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-stone-200 px-3 py-2.5 text-xs text-stone-500">
+                No paired Classic Bluetooth devices found.
+              </p>
+            ) : (
+              <div className="space-y-1.5">
+                {classicDevices.map((dev) => (
+                  <button
+                    key={`classic-${dev.id}`}
+                    type="button"
+                    disabled={Boolean(connectingId)}
+                    onClick={() => void handleSelect(dev)}
+                    className="flex w-full items-center justify-between rounded-xl border border-stone-200 px-3 py-2.5 text-left transition hover:border-orange-300 hover:bg-orange-50/40 disabled:opacity-60"
+                  >
+                    <div>
+                      <p className="text-xs font-bold text-zinc-900">{dev.name}</p>
+                      <p className="text-[11px] text-stone-500">{dev.id}</p>
+                    </div>
+                    <span className="rounded-md bg-stone-100 px-2 py-0.5 text-[10px] font-bold text-stone-700">
+                      {connectingId === dev.id ? 'Connecting...' : 'Classic'}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div>
+            <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-stone-500">
+              Scan (BLE)
+            </p>
+            {bleDevices.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-stone-200 px-3 py-2.5 text-xs text-stone-500">
+                {scanningBle ? 'Scanning for nearby BLE printers...' : 'No BLE devices found.'}
+              </p>
+            ) : (
+              <div className="space-y-1.5">
+                {bleDevices.map((dev) => (
+                  <button
+                    key={`ble-${dev.id}`}
+                    type="button"
+                    disabled={Boolean(connectingId)}
+                    onClick={() => void handleSelect(dev)}
+                    className="flex w-full items-center justify-between rounded-xl border border-stone-200 px-3 py-2.5 text-left transition hover:border-orange-300 hover:bg-orange-50/40 disabled:opacity-60"
+                  >
+                    <div>
+                      <p className="text-xs font-bold text-zinc-900">{dev.name}</p>
+                      <p className="text-[11px] text-stone-500">{dev.id}</p>
+                    </div>
+                    <span className="rounded-md bg-orange-50 px-2 py-0.5 text-[10px] font-bold text-[#C2410C]">
+                      {connectingId === dev.id ? 'Connecting...' : 'BLE'}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

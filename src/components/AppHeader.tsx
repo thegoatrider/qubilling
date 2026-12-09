@@ -28,6 +28,7 @@ export const AppHeader: React.FC = () => {
     activeOutlet,
     rolePermissions,
     isDemoEngine,
+    subscriptionCache,
     selectOutlet,
     signOut,
   } = useAuth();
@@ -404,6 +405,30 @@ export const AppHeader: React.FC = () => {
                 </span>
               </span>
             ))}
+          {!isDemoEngine && subscriptionCache && (
+            <span
+              title={`Plan: ${subscriptionCache.plan_name || subscriptionCache.status}${
+                subscriptionCache.expires_at
+                  ? ` · Expires ${new Date(subscriptionCache.expires_at).toLocaleDateString()}`
+                  : ''
+              }`}
+              className="hidden items-center gap-1.5 rounded-xl border border-stone-200 bg-stone-50 px-2.5 py-1 text-[11px] font-semibold text-stone-700 lg:inline-flex"
+            >
+              <span className="font-bold text-zinc-900">
+                {subscriptionCache.plan_name ||
+                  (subscriptionCache.status === 'trial' ? 'Trial' : subscriptionCache.status)}
+              </span>
+              {subscriptionCache.expires_at && (
+                <span className="text-stone-500">
+                  · Exp{' '}
+                  {new Date(subscriptionCache.expires_at).toLocaleDateString(undefined, {
+                    day: 'numeric',
+                    month: 'short',
+                  })}
+                </span>
+              )}
+            </span>
+          )}
           {user?.email && (
             <span
               title={user.email}

@@ -18,6 +18,15 @@ import {
   type QubillOutlet,
 } from '../lib/qubillApi';
 import { getRolePermissions, type RolePermissions } from '../lib/roleAccess';
+import {
+  clearCachedSubscription,
+  evaluateSubscriptionAccess,
+  fetchSubscriptionMe,
+  loadCachedSubscription,
+  SUBSCRIPTION_CHECK_INTERVAL_MS,
+  type CachedSubscriptionState,
+  type SubscriptionAccessResult,
+} from '../lib/subscriptionService';
 
 const ACTIVE_OUTLET_STORAGE_PREFIX = 'qubilling_active_outlet_v1_';
 const PENDING_PWA_INSTALL_KEY = 'qubilling_pending_pwa_install_v1';
@@ -90,8 +99,12 @@ export interface AuthContextValue {
   isDemoEngine: boolean;
   canBill: boolean;
   licensingPublicKey: LicensingPublicKeyResponse | null;
+  subscriptionCache: CachedSubscriptionState | null;
+  subscriptionAccess: SubscriptionAccessResult;
+  subscriptionChecking: boolean;
   selectOutlet: (orgId: string, outletId: string) => void;
   refreshBootstrap: () => Promise<void>;
+  refreshSubscription: () => Promise<void>;
   signIn: (email: string, password: string) => Promise<{ error?: string }>;
   sendPasswordReset: (email: string) => Promise<{ error?: string }>;
   signOut: () => Promise<void>;
@@ -112,6 +125,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [licensingPublicKey, setLicensingPublicKey] = useState<LicensingPublicKeyResponse | null>(
     () => loadCachedLicensingPublicKey()
   );
+  const [subscriptionCache, setSubscriptionCache] = useState<CachedSubscriptionState | null>(null);
+  const [subscriptionChecking, setSubscriptionChecking] = useState<boolean>(false);
+  const [verifiedOnlineThisSession, setVerifiedOnlineThisSession] = useState<boolean>(false);
+  const [subscriptionTick, setSubscriptionTick] = useState<number>(0);
 
   useEffect(() => {
     if (!supabase) {
@@ -164,7 +181,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [userId, accessToken]);
 
-  // Hydrate cached bootstrap immediately and refresh live from Qubill API on sign-in
+  const refreshSubscription = useCallback(async () => {
+    if (!userId || !accessToken) return;
+    setSubscriptionTick((t) => t + 1);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return;
+    }
+
+    setSubscriptionChecking(true);
+    try {
+      const [subResult, bootResult] = await Promise.allSettled([
+        fetchSubscriptionMe(userId, accessToken),
+        fetchQubillBootstrap(accessToken),
+      ]);
+
+      if (subResult.status === 'fulfilled') {
+        setSubscriptionCache(subResult.value);
+        setVerifiedOnlineThisSession(true);
+      }
+      if (bootResult.status === 'fulfilled') {
+        saveCachedBootstrap(userId, bootResult.value);
+        setBootstrap(bootResult.value);
+        setBootstrapError(null);
+      }
+    } finally {
+      setSubscriptionChecking(false);
+      setSubscriptionTick((t) => t + 1);
+    }
+  }, [userId, accessToken]);
+
+  // Hydrate cached bootstrap & subscription immediately and refresh live on launch/login
   useEffect(() => {
     if (!userId || !accessToken) {
       setBootstrap(null);
@@ -172,33 +218,53 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setBootstrapLoading(false);
       setProfilePlatformAdmin(false);
       setSelectedIds(null);
+      setSubscriptionCache(null);
+      setSubscriptionChecking(false);
+      setVerifiedOnlineThisSession(false);
       return;
     }
 
     let cancelled = false;
     const cached = loadCachedBootstrap(userId);
+    const cachedSub = loadCachedSubscription(userId);
     setSelectedIds(loadSavedOutletSelection(userId));
     if (cached) {
       setBootstrap(cached);
     }
+    setSubscriptionCache(cachedSub);
+    setVerifiedOnlineThisSession(false);
 
     setBootstrapLoading(true);
     setBootstrapError(null);
+    setSubscriptionChecking(true);
 
-    void fetchQubillBootstrap(accessToken)
-      .then((data) => {
+    void Promise.allSettled([
+      fetchQubillBootstrap(accessToken),
+      fetchSubscriptionMe(userId, accessToken),
+    ])
+      .then(([bootRes, subRes]) => {
         if (cancelled) return;
-        saveCachedBootstrap(userId, data);
-        setBootstrap(data);
-        setBootstrapError(null);
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        const msg = err instanceof Error ? err.message : 'Unable to reach Qubill account service';
-        setBootstrapError(msg);
+        if (bootRes.status === 'fulfilled') {
+          saveCachedBootstrap(userId, bootRes.value);
+          setBootstrap(bootRes.value);
+          setBootstrapError(null);
+        } else {
+          const err = bootRes.reason;
+          const msg = err instanceof Error ? err.message : 'Unable to reach Qubill account service';
+          setBootstrapError(msg);
+        }
+
+        if (subRes.status === 'fulfilled') {
+          setSubscriptionCache(subRes.value);
+          setVerifiedOnlineThisSession(true);
+        }
       })
       .finally(() => {
-        if (!cancelled) setBootstrapLoading(false);
+        if (!cancelled) {
+          setBootstrapLoading(false);
+          setSubscriptionChecking(false);
+          setSubscriptionTick((t) => t + 1);
+        }
       });
 
     // Fallback check against public.profiles.is_platform_admin in case bootstrap is offline/stale
@@ -223,6 +289,43 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       cancelled = true;
     };
   }, [userId, accessToken]);
+
+  // Re-verify subscription & refresh profile on resume from background, online restore, and every 30 minutes
+  useEffect(() => {
+    if (!userId || !accessToken) return;
+
+    const handleResumeOrOnline = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void refreshSubscription();
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleResumeOrOnline);
+      document.addEventListener('resume', handleResumeOrOnline);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleResumeOrOnline);
+    }
+
+    const intervalId = setInterval(() => {
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        void refreshSubscription();
+      } else {
+        setSubscriptionTick((t) => t + 1);
+      }
+    }, SUBSCRIPTION_CHECK_INTERVAL_MS);
+
+    return () => {
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleResumeOrOnline);
+        document.removeEventListener('resume', handleResumeOrOnline);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleResumeOrOnline);
+      }
+      clearInterval(intervalId);
+    };
+  }, [userId, accessToken, refreshSubscription]);
 
   // Track PWA installs via window `appinstalled` event and report to Qubill Admin Reports
   useEffect(() => {
@@ -314,11 +417,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [activeRole, isDemoEngine]
   );
 
+  const subscriptionAccess = useMemo(
+    () =>
+      evaluateSubscriptionAccess(subscriptionCache, {
+        verifiedOnlineThisSession,
+      }),
+    [subscriptionCache, verifiedOnlineThisSession, subscriptionTick]
+  );
+
   const canBill = useMemo(() => {
     if (isDemoEngine) return true;
+    if (!subscriptionAccess.allowed) return false;
+    if (subscriptionCache) return true;
     if (!activeOrg?.license) return true;
     return activeOrg.license.can_bill !== false;
-  }, [isDemoEngine, activeOrg]);
+  }, [isDemoEngine, subscriptionAccess.allowed, subscriptionCache, activeOrg]);
 
   const signIn = useCallback(async (email: string, password: string) => {
     if (!supabase) {
@@ -354,6 +467,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const signOut = useCallback(async () => {
     if (userId) {
       clearCachedBootstrap(userId);
+      clearCachedSubscription(userId);
     }
     if (!supabase) return;
     await supabase.auth.signOut();
@@ -377,8 +491,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isDemoEngine,
         canBill,
         licensingPublicKey,
+        subscriptionCache,
+        subscriptionAccess,
+        subscriptionChecking,
         selectOutlet,
         refreshBootstrap,
+        refreshSubscription,
         signIn,
         sendPasswordReset,
         signOut,

@@ -4,8 +4,10 @@ import {
   Bluetooth,
   Building2,
   Check,
+  CreditCard,
   Percent,
   Printer,
+  RefreshCw,
   RotateCcw,
   Settings,
   Sparkles,
@@ -16,7 +18,8 @@ import { useAuth } from '../store/authStore';
 import { usePosStore } from '../store/posStore';
 import { calculateOrderBill, formatPaiseInr } from '../lib/pricing-tax-engine';
 import { buildTestSlipPrintJob } from '../lib/printJobBuilders';
-import { ThermalPrintModal } from '../components/ThermalPrintModal';
+import { NativeBluetoothPickerModal, ThermalPrintModal } from '../components/ThermalPrintModal';
+import { directPrinter } from '../lib/directPrinter';
 import { AdminMenuManager } from '../components/AdminMenuManager';
 import { AdminInventoryManager } from '../components/AdminInventoryManager';
 import { AdminTableManager } from '../components/AdminTableManager';
@@ -25,7 +28,17 @@ const GST_PRESETS = [0, 5, 12, 18] as const;
 const SC_PRESETS = [0, 5, 10] as const;
 
 export const AdminPage: React.FC = () => {
-  const { activeOrg, activeOutlet, isDemoEngine, rolePermissions } = useAuth();
+  const {
+    user,
+    activeOrg,
+    activeOutlet,
+    isDemoEngine,
+    rolePermissions,
+    subscriptionCache,
+    subscriptionAccess,
+    subscriptionChecking,
+    refreshSubscription,
+  } = useAuth();
   const {
     state,
     hardwarePrinter,
@@ -48,6 +61,7 @@ export const AdminPage: React.FC = () => {
 
   // Test slip modal state
   const [testPrinterName, setTestPrinterName] = useState<string | null>(null);
+  const [showBluetoothPicker, setShowBluetoothPicker] = useState(false);
 
   // Sync local inputs if edited from header or another tab
   useEffect(() => {
@@ -120,6 +134,59 @@ export const AdminPage: React.FC = () => {
           </span>
         )}
       </div>
+
+      {!isDemoEngine && (
+        <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-stone-200 bg-white px-5 py-4 shadow-2xs">
+          <div className="flex items-start gap-3">
+            <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
+              <CreditCard className="h-4.5 w-4.5" />
+            </span>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-bold text-zinc-900">
+                  Subscription &amp; Account Status
+                </h2>
+                <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 capitalize">
+                  {subscriptionCache?.status || (subscriptionAccess.allowed ? 'active' : 'unverified')}
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-stone-600">
+                {user?.email ? (
+                  <>
+                    Account: <strong className="text-zinc-900">{user.email}</strong> ·{' '}
+                  </>
+                ) : null}
+                Plan:{' '}
+                <strong className="text-zinc-900">
+                  {subscriptionCache?.plan_name ||
+                    (subscriptionCache?.status === 'trial' ? 'Free Trial' : 'Standard')}
+                </strong>
+                {' · '}
+                Expires:{' '}
+                <strong className="text-zinc-900">
+                  {subscriptionCache?.expires_at
+                    ? new Date(subscriptionCache.expires_at).toLocaleDateString(undefined, {
+                        day: 'numeric',
+                        month: 'short',
+                        year: 'numeric',
+                      })
+                    : 'No expiry'}
+                </strong>
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={subscriptionChecking}
+            onClick={() => void refreshSubscription()}
+            className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-1.5 text-xs font-semibold text-zinc-800 transition hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${subscriptionChecking ? 'animate-spin' : ''}`} />
+            <span>{subscriptionChecking ? 'Checking...' : 'Refresh Status'}</span>
+          </button>
+        </section>
+      )}
 
       {isDemoEngine && (
         <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-indigo-200 bg-indigo-50/70 px-5 py-4">
@@ -481,6 +548,10 @@ export const AdminPage: React.FC = () => {
             <button
               type="button"
               onClick={async () => {
+                if (directPrinter.isNativeAndroidBluetooth()) {
+                  setShowBluetoothPicker(true);
+                  return;
+                }
                 const ok = await connectBluetoothPrinter();
                 if (ok) showToast('Bluetooth printer connected');
               }}
@@ -593,6 +664,16 @@ export const AdminPage: React.FC = () => {
           testSlipPrinterName={testPrinterName}
           initialTab="test"
           onClose={() => setTestPrinterName(null)}
+        />
+      )}
+
+      {showBluetoothPicker && (
+        <NativeBluetoothPickerModal
+          onClose={() => setShowBluetoothPicker(false)}
+          onConnected={() => {
+            setShowBluetoothPicker(false);
+            showToast('Bluetooth printer connected');
+          }}
         />
       )}
     </div>

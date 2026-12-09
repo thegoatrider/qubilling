@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from 'react';
+import { Navigate } from 'react-router-dom';
 import {
   AlertCircle,
+  AlertTriangle,
   Bluetooth,
   Building2,
   Check,
   CreditCard,
+  MessageCircle,
   Percent,
   Printer,
   RefreshCw,
@@ -20,9 +23,12 @@ import { calculateOrderBill, formatPaiseInr } from '../lib/pricing-tax-engine';
 import { buildTestSlipPrintJob } from '../lib/printJobBuilders';
 import { NativeBluetoothPickerModal, ThermalPrintModal } from '../components/ThermalPrintModal';
 import { directPrinter } from '../lib/directPrinter';
+import { WHATSAPP_RENEW_URL } from '../lib/subscriptionService';
 import { AdminMenuManager } from '../components/AdminMenuManager';
 import { AdminInventoryManager } from '../components/AdminInventoryManager';
 import { AdminTableManager } from '../components/AdminTableManager';
+import { AdminOutletManager } from '../components/AdminOutletManager';
+import { AdminStaffManager } from '../components/AdminStaffManager';
 
 const GST_PRESETS = [0, 5, 12, 18] as const;
 const SC_PRESETS = [0, 5, 10] as const;
@@ -111,6 +117,10 @@ export const AdminPage: React.FC = () => {
     setTestPrinterName(printerLabel);
   };
 
+  if (!rolePermissions.canAccessAdmin) {
+    return <Navigate to={rolePermissions.homeRoute} replace />;
+  }
+
   return (
     <div className="mx-auto max-w-[1160px] space-y-5 px-3 py-5 sm:px-5">
       {/* Header */}
@@ -135,56 +145,120 @@ export const AdminPage: React.FC = () => {
         )}
       </div>
 
-      {!isDemoEngine && (
-        <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-stone-200 bg-white px-5 py-4 shadow-2xs">
-          <div className="flex items-start gap-3">
-            <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
-              <CreditCard className="h-4.5 w-4.5" />
-            </span>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-sm font-bold text-zinc-900">
-                  Subscription &amp; Account Status
-                </h2>
-                <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 capitalize">
-                  {subscriptionCache?.status || (subscriptionAccess.allowed ? 'active' : 'unverified')}
-                </span>
+      {!isDemoEngine && rolePermissions.canManageSubscription && (
+        <section className="rounded-2xl border border-stone-200 bg-white px-5 py-4 shadow-2xs">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
+                <CreditCard className="h-4.5 w-4.5" />
+              </span>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-bold text-zinc-900">
+                    Subscription &amp; Account Status
+                  </h2>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold capitalize ${
+                      subscriptionAccess.allowed
+                        ? 'bg-emerald-50 text-emerald-700'
+                        : 'bg-red-50 text-red-700'
+                    }`}
+                  >
+                    {subscriptionCache?.status || subscriptionAccess.status}
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-stone-600">
+                  {user?.email ? (
+                    <>
+                      Account: <strong className="text-zinc-900">{user.email}</strong> ·{' '}
+                    </>
+                  ) : null}
+                  Plan:{' '}
+                  <strong className="text-zinc-900">
+                    {subscriptionCache?.plan_name ||
+                      (subscriptionCache?.status === 'trial' ? 'Free Trial' : 'Standard')}
+                  </strong>
+                  {' · '}
+                  Expires:{' '}
+                  <strong className="text-zinc-900">
+                    {subscriptionCache?.expires_at
+                      ? new Date(subscriptionCache.expires_at).toLocaleDateString(undefined, {
+                          day: 'numeric',
+                          month: 'short',
+                          year: 'numeric',
+                        })
+                      : 'No expiry'}
+                  </strong>
+                  {subscriptionAccess.daysRemaining !== null && (
+                    <>
+                      {' · '}
+                      <strong
+                        className={
+                          subscriptionAccess.daysRemaining <= 7
+                            ? 'text-amber-700'
+                            : 'text-zinc-900'
+                        }
+                      >
+                        {subscriptionAccess.daysRemaining === 0
+                          ? 'Expires today'
+                          : `${subscriptionAccess.daysRemaining} day${
+                              subscriptionAccess.daysRemaining === 1 ? '' : 's'
+                            } remaining`}
+                      </strong>
+                    </>
+                  )}
+                </p>
               </div>
-              <p className="mt-1 text-xs text-stone-600">
-                {user?.email ? (
-                  <>
-                    Account: <strong className="text-zinc-900">{user.email}</strong> ·{' '}
-                  </>
-                ) : null}
-                Plan:{' '}
-                <strong className="text-zinc-900">
-                  {subscriptionCache?.plan_name ||
-                    (subscriptionCache?.status === 'trial' ? 'Free Trial' : 'Standard')}
-                </strong>
-                {' · '}
-                Expires:{' '}
-                <strong className="text-zinc-900">
-                  {subscriptionCache?.expires_at
-                    ? new Date(subscriptionCache.expires_at).toLocaleDateString(undefined, {
-                        day: 'numeric',
-                        month: 'short',
-                        year: 'numeric',
-                      })
-                    : 'No expiry'}
-                </strong>
-              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href={WHATSAPP_RENEW_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl bg-[#16A34A] px-3.5 py-1.5 text-xs font-bold text-white shadow-2xs transition hover:bg-[#15803D]"
+              >
+                <MessageCircle className="h-3.5 w-3.5" />
+                <span>Renew / Upgrade</span>
+              </a>
+              <button
+                type="button"
+                disabled={subscriptionChecking}
+                onClick={() => void refreshSubscription()}
+                className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-1.5 text-xs font-semibold text-zinc-800 transition hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${subscriptionChecking ? 'animate-spin' : ''}`} />
+                <span>{subscriptionChecking ? 'Checking...' : 'Refresh Status'}</span>
+              </button>
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={subscriptionChecking}
-            onClick={() => void refreshSubscription()}
-            className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-1.5 text-xs font-semibold text-zinc-800 transition hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${subscriptionChecking ? 'animate-spin' : ''}`} />
-            <span>{subscriptionChecking ? 'Checking...' : 'Refresh Status'}</span>
-          </button>
+          {subscriptionAccess.daysRemaining !== null && subscriptionAccess.daysRemaining <= 7 && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-950">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                <span>
+                  Your subscription is expiring soon (
+                  <strong>
+                    {subscriptionAccess.daysRemaining === 0
+                      ? 'today'
+                      : `in ${subscriptionAccess.daysRemaining} day${
+                          subscriptionAccess.daysRemaining === 1 ? '' : 's'
+                        }`}
+                  </strong>
+                  ). Renew via WhatsApp to prevent billing interruption.
+                </span>
+              </div>
+              <a
+                href={WHATSAPP_RENEW_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-bold text-amber-900 underline hover:text-amber-950"
+              >
+                Renew on WhatsApp
+              </a>
+            </div>
+          )}
         </section>
       )}
 
@@ -504,14 +578,20 @@ export const AdminPage: React.FC = () => {
       </div>
       )}
 
+      {/* Outlets & Branches (Owner/Admin only) */}
+      {rolePermissions.canManageOutlets && <AdminOutletManager onNotify={showToast} />}
+
+      {/* Staff & Roles Management (Owner/Admin only) */}
+      {rolePermissions.canManageStaff && <AdminStaffManager onNotify={showToast} />}
+
       {/* 3. Tables & Customer QR Codes */}
-      <AdminTableManager onNotify={showToast} />
+      {rolePermissions.canManageMenuAndInventory && <AdminTableManager onNotify={showToast} />}
 
       {/* 4. Stock Spend Variables */}
-      <AdminInventoryManager onNotify={showToast} />
+      {rolePermissions.canManageMenuAndInventory && <AdminInventoryManager onNotify={showToast} />}
 
       {/* 5. Menu Management (Add, Delete, Clear All, CSV / Bulk Load) */}
-      <AdminMenuManager onNotify={showToast} />
+      {rolePermissions.canManageMenuAndInventory && <AdminMenuManager onNotify={showToast} />}
 
       {/* 5. Printer Setup (Clean USB & Bluetooth Connect) */}
       <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-2xs">

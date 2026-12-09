@@ -18,6 +18,7 @@ import {
   type QubillOutlet,
 } from '../lib/qubillApi';
 import { getRolePermissions, type RolePermissions } from '../lib/roleAccess';
+import { fetchMyMembershipOverride, type MembershipOverride } from '../lib/staffService';
 import {
   clearCachedSubscription,
   evaluateSubscriptionAccess,
@@ -95,6 +96,7 @@ export interface AuthContextValue {
   activeOutlet: QubillOutlet | null;
   activeRole: QubillOrgRole | null;
   rolePermissions: RolePermissions;
+  isStaffDeactivated: boolean;
   isPlatformAdmin: boolean;
   isDemoEngine: boolean;
   canBill: boolean;
@@ -129,6 +131,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [subscriptionChecking, setSubscriptionChecking] = useState<boolean>(false);
   const [verifiedOnlineThisSession, setVerifiedOnlineThisSession] = useState<boolean>(false);
   const [subscriptionTick, setSubscriptionTick] = useState<number>(0);
+  const [membershipOverride, setMembershipOverride] = useState<MembershipOverride | null>(null);
 
   useEffect(() => {
     if (!supabase) {
@@ -221,6 +224,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setSubscriptionCache(null);
       setSubscriptionChecking(false);
       setVerifiedOnlineThisSession(false);
+      setMembershipOverride(null);
       return;
     }
 
@@ -305,6 +309,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     if (typeof window !== 'undefined') {
       window.addEventListener('online', handleResumeOrOnline);
+      window.addEventListener('focus', handleResumeOrOnline);
     }
 
     const intervalId = setInterval(() => {
@@ -322,6 +327,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       if (typeof window !== 'undefined') {
         window.removeEventListener('online', handleResumeOrOnline);
+        window.removeEventListener('focus', handleResumeOrOnline);
       }
       clearInterval(intervalId);
     };
@@ -383,12 +389,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [accessToken]);
 
-  const organizations = useMemo(() => bootstrap?.organizations ?? [], [bootstrap]);
+  const organizations = useMemo(() => {
+    const rawOrgs = bootstrap?.organizations ?? [];
+    if (!membershipOverride?.outlet_id) return rawOrgs;
+    return rawOrgs.map((org) => {
+      const assigned = org.outlets.filter((o) => o.id === membershipOverride.outlet_id);
+      return assigned.length > 0 ? { ...org, outlets: assigned } : org;
+    });
+  }, [bootstrap, membershipOverride?.outlet_id]);
 
   const { org: activeOrg, outlet: activeOutlet } = useMemo(
     () => resolveDefaultSelection(organizations, selectedIds),
     [organizations, selectedIds]
   );
+
+  // Sync live role, active status, and outlet assignment from organization_members
+  useEffect(() => {
+    if (!userId || !activeOrg?.id) {
+      setMembershipOverride(null);
+      return;
+    }
+    let cancelled = false;
+    void fetchMyMembershipOverride(activeOrg.id, userId).then((res) => {
+      if (!cancelled && res) {
+        setMembershipOverride(res);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, activeOrg?.id]);
 
   const selectOutlet = useCallback(
     (orgId: string, outletId: string) => {
@@ -411,7 +441,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [bootstrap?.user?.is_demo_engine, isPlatformAdmin]
   );
 
-  const activeRole = activeOrg?.role ?? organizations[0]?.role ?? null;
+  const activeRole = membershipOverride?.role ?? activeOrg?.role ?? organizations[0]?.role ?? null;
+  const isStaffDeactivated = Boolean(
+    !isDemoEngine && membershipOverride && membershipOverride.is_active === false
+  );
   const rolePermissions = useMemo(
     () => getRolePermissions(activeRole, isDemoEngine),
     [activeRole, isDemoEngine]
@@ -487,6 +520,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         activeOutlet,
         activeRole,
         rolePermissions,
+        isStaffDeactivated,
         isPlatformAdmin,
         isDemoEngine,
         canBill,

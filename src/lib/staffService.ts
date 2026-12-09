@@ -1,0 +1,368 @@
+import { createClient } from '@supabase/supabase-js';
+import { supabase } from './supabaseClient';
+import type { QubillOrgRole, QubillOutlet } from './qubillApi';
+
+export interface StaffMember {
+  id: string;
+  organization_id: string;
+  user_id: string | null;
+  outlet_id: string | null;
+  email: string;
+  full_name: string;
+  phone: string;
+  role: QubillOrgRole;
+  is_active: boolean;
+  created_at?: string;
+}
+
+export interface UpsertStaffInput {
+  organizationId: string;
+  memberId?: string;
+  email: string;
+  fullName: string;
+  phone?: string;
+  role: QubillOrgRole;
+  outletId?: string | null;
+  isActive?: boolean;
+  password?: string;
+}
+
+export interface OutletInput {
+  name: string;
+  code: string;
+  city?: string;
+  address?: string;
+  phone?: string;
+  gstin?: string;
+  state_code?: string;
+  status: 'active' | 'inactive';
+}
+
+function isRpcMissingError(error: { code?: string; message?: string } | null): boolean {
+  if (!error) return false;
+  const msg = (error.message || '').toLowerCase();
+  return (
+    error.code === 'PGRST202' ||
+    error.code === '42883' ||
+    msg.includes('could not find the function') ||
+    msg.includes('does not exist')
+  );
+}
+
+function normalizeRole(role?: string | null): QubillOrgRole {
+  const r = (role || 'staff').toLowerCase();
+  if (
+    r === 'owner' ||
+    r === 'admin' ||
+    r === 'manager' ||
+    r === 'cashier' ||
+    r === 'kitchen' ||
+    r === 'staff'
+  ) {
+    return r;
+  }
+  return 'staff';
+}
+
+/**
+ * Creates a Supabase Auth login for a new staff member using a non-persisting
+ * ephemeral client so the signed-in Owner/Admin session is never overwritten.
+ */
+async function createStaffAuthAccount(
+  email: string,
+  password: string,
+  fullName: string
+): Promise<{ userId?: string; warning?: string }> {
+  const rawUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim();
+  const key = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined)?.trim();
+  if (!rawUrl || !key) {
+    return { warning: 'Supabase auth config missing; staff member saved without login password.' };
+  }
+
+  const resolvedUrl =
+    typeof window !== 'undefined' && /\.supabase\.co(?:\/|$)/i.test(rawUrl)
+      ? `${window.location.origin}/api/sb`
+      : rawUrl.replace(/\/+$/, '');
+
+  const ephemeral = createClient(resolvedUrl, key, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  });
+
+  const { data, error } = await ephemeral.auth.signUp({
+    email: email.trim().toLowerCase(),
+    password,
+    options: {
+      data: {
+        full_name: fullName.trim(),
+      },
+    },
+  });
+
+  if (error) {
+    // User might already exist in auth.users — still allow membership creation
+    return { warning: error.message };
+  }
+  return { userId: data.user?.id };
+}
+
+export async function listStaffMembers(organizationId: string): Promise<StaffMember[]> {
+  if (!supabase || !organizationId) return [];
+
+  const { data, error } = await supabase
+    .from('organization_members')
+    .select('id, organization_id, user_id, outlet_id, email, full_name, phone, role, is_active, created_at')
+    .eq('organization_id', organizationId)
+    .order('created_at', { ascending: true });
+
+  if (error) {
+    throw new Error(error.message || 'Failed to load staff members');
+  }
+
+  return (data || []).map((row) => ({
+    id: String(row.id),
+    organization_id: String(row.organization_id),
+    user_id: row.user_id ? String(row.user_id) : null,
+    outlet_id: row.outlet_id ? String(row.outlet_id) : null,
+    email: String(row.email || ''),
+    full_name: String(row.full_name || ''),
+    phone: String(row.phone || ''),
+    role: normalizeRole(row.role as string),
+    is_active: row.is_active !== false,
+    created_at: row.created_at ? String(row.created_at) : undefined,
+  }));
+}
+
+export async function upsertStaffMember(
+  input: UpsertStaffInput
+): Promise<{ member: StaffMember; warning?: string }> {
+  if (!supabase) {
+    throw new Error('Supabase is not configured');
+  }
+
+  let authUserId: string | undefined;
+  let warning: string | undefined;
+  const cleanEmail = input.email.trim().toLowerCase();
+
+  if (!input.memberId && input.password && input.password.trim().length >= 6) {
+    const authRes = await createStaffAuthAccount(cleanEmail, input.password.trim(), input.fullName);
+    authUserId = authRes.userId;
+    warning = authRes.warning;
+  }
+
+  // Prefer SECURITY DEFINER RPC when available
+  const { data: rpcData, error: rpcError } = await supabase.rpc('qubilling_upsert_staff_member', {
+    p_organization_id: input.organizationId,
+    p_member_id: input.memberId ?? null,
+    p_email: cleanEmail,
+    p_full_name: input.fullName.trim(),
+    p_phone: input.phone?.trim() || null,
+    p_role: input.role,
+    p_outlet_id: input.outletId || null,
+    p_is_active: input.isActive ?? true,
+  });
+
+  if (!rpcError && rpcData) {
+    const row = rpcData as Record<string, unknown>;
+    return {
+      member: {
+        id: String(row.id),
+        organization_id: String(row.organization_id),
+        user_id: row.user_id ? String(row.user_id) : authUserId ?? null,
+        outlet_id: row.outlet_id ? String(row.outlet_id) : null,
+        email: String(row.email || cleanEmail),
+        full_name: String(row.full_name || input.fullName),
+        phone: String(row.phone || input.phone || ''),
+        role: normalizeRole(row.role as string),
+        is_active: row.is_active !== false,
+      },
+      warning,
+    };
+  }
+
+  if (rpcError && !isRpcMissingError(rpcError)) {
+    throw new Error(rpcError.message || 'Failed to save staff member');
+  }
+
+  // Fallback to direct table write if RPC hasn't been deployed yet
+  const payload = {
+    organization_id: input.organizationId,
+    email: cleanEmail,
+    full_name: input.fullName.trim(),
+    phone: input.phone?.trim() || null,
+    role: input.role,
+    outlet_id: input.outletId || null,
+    is_active: input.isActive ?? true,
+    ...(authUserId ? { user_id: authUserId } : {}),
+  };
+
+  if (input.memberId) {
+    const { data, error } = await supabase
+      .from('organization_members')
+      .update(payload)
+      .eq('id', input.memberId)
+      .eq('organization_id', input.organizationId)
+      .select()
+      .single();
+    if (error) throw new Error(error.message || 'Failed to update staff member');
+    return {
+      member: {
+        id: String(data.id),
+        organization_id: String(data.organization_id),
+        user_id: data.user_id ? String(data.user_id) : null,
+        outlet_id: data.outlet_id ? String(data.outlet_id) : null,
+        email: String(data.email || cleanEmail),
+        full_name: String(data.full_name || input.fullName),
+        phone: String(data.phone || ''),
+        role: normalizeRole(data.role as string),
+        is_active: data.is_active !== false,
+      },
+      warning,
+    };
+  }
+
+  const { data, error } = await supabase
+    .from('organization_members')
+    .insert(payload)
+    .select()
+    .single();
+  if (error) throw new Error(error.message || 'Failed to create staff member');
+
+  return {
+    member: {
+      id: String(data.id),
+      organization_id: String(data.organization_id),
+      user_id: data.user_id ? String(data.user_id) : null,
+      outlet_id: data.outlet_id ? String(data.outlet_id) : null,
+      email: String(data.email || cleanEmail),
+      full_name: String(data.full_name || input.fullName),
+      phone: String(data.phone || ''),
+      role: normalizeRole(data.role as string),
+      is_active: data.is_active !== false,
+    },
+    warning,
+  };
+}
+
+export async function setStaffMemberActive(
+  organizationId: string,
+  memberId: string,
+  isActive: boolean
+): Promise<void> {
+  if (!supabase) throw new Error('Supabase is not configured');
+
+  const { error: rpcError } = await supabase.rpc('qubilling_upsert_staff_member', {
+    p_organization_id: organizationId,
+    p_member_id: memberId,
+    p_is_active: isActive,
+  });
+
+  if (!rpcError) return;
+  if (!isRpcMissingError(rpcError)) {
+    throw new Error(rpcError.message || 'Failed to update staff status');
+  }
+
+  const { error } = await supabase
+    .from('organization_members')
+    .update({ is_active: isActive })
+    .eq('id', memberId)
+    .eq('organization_id', organizationId);
+
+  if (error) {
+    throw new Error(error.message || 'Failed to update staff status');
+  }
+}
+
+export interface MembershipOverride {
+  role: QubillOrgRole;
+  is_active: boolean;
+  outlet_id: string | null;
+}
+
+/**
+ * Claims any pending organization_members invites matching the signed-in user's email
+ * and returns the user's current role, active flag, and optional outlet_id restriction.
+ */
+export async function fetchMyMembershipOverride(
+  organizationId: string,
+  userId: string
+): Promise<MembershipOverride | null> {
+  if (!supabase || !organizationId || !userId) return null;
+
+  try {
+    await supabase.rpc('qubilling_claim_pending_memberships');
+  } catch {
+    // Best-effort; ignore if RPC not deployed
+  }
+
+  const { data, error } = await supabase
+    .from('organization_members')
+    .select('role, is_active, outlet_id')
+    .eq('organization_id', organizationId)
+    .eq('user_id', userId)
+    .maybeSingle();
+
+  if (error || !data) return null;
+
+  return {
+    role: normalizeRole(data.role as string),
+    is_active: data.is_active !== false,
+    outlet_id: data.outlet_id ? String(data.outlet_id) : null,
+  };
+}
+
+export async function createOutlet(
+  organizationId: string,
+  input: OutletInput
+): Promise<QubillOutlet> {
+  if (!supabase) throw new Error('Supabase is not configured');
+
+  const { data, error } = await supabase
+    .from('outlets')
+    .insert({
+      organization_id: organizationId,
+      name: input.name.trim(),
+      code: input.code.trim().toUpperCase(),
+      city: input.city?.trim() || '',
+      address: input.address?.trim() || '',
+      phone: input.phone?.trim() || '',
+      gstin: input.gstin?.trim().toUpperCase() || '',
+      state_code: input.state_code?.trim() || '',
+      status: input.status,
+      is_primary: false,
+    })
+    .select()
+    .single();
+
+  if (error) throw new Error(error.message || 'Failed to create outlet');
+  return data as QubillOutlet;
+}
+
+export async function updateOutlet(
+  outletId: string,
+  input: OutletInput
+): Promise<QubillOutlet> {
+  if (!supabase) throw new Error('Supabase is not configured');
+
+  const { data, error } = await supabase
+    .from('outlets')
+    .update({
+      name: input.name.trim(),
+      code: input.code.trim().toUpperCase(),
+      city: input.city?.trim() || '',
+      address: input.address?.trim() || '',
+      phone: input.phone?.trim() || '',
+      gstin: input.gstin?.trim().toUpperCase() || '',
+      state_code: input.state_code?.trim() || '',
+      status: input.status,
+    })
+    .eq('id', outletId)
+    .select()
+    .single();
+
+  if (error) throw new Error(error.message || 'Failed to update outlet');
+  return data as QubillOutlet;
+}

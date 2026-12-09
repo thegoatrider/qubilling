@@ -78,7 +78,7 @@ function hydrateCartFromOrder(order: OrderRecord): CartLine[] {
 }
 
 export const PosPage: React.FC = () => {
-  const { canBill } = useAuth();
+  const { canBill, rolePermissions } = useAuth();
   const {
     state,
     hardwarePrinter,
@@ -494,7 +494,7 @@ export const PosPage: React.FC = () => {
 
   // Complete Order -> does NOT print KOT; consolidates & prints GST Bill directly and closes table/takeaway
   const handleCompleteOrder = async () => {
-    if (!canBill || cart.length === 0) return;
+    if (!canBill || !rolePermissions.canSettlePayments || cart.length === 0) return;
     if (activeDiscount && !discountReason.trim()) {
       setDiscountError('Please enter a discount reason.');
       return;
@@ -533,7 +533,7 @@ export const PosPage: React.FC = () => {
   };
 
   const handleSettleGuestOrder = async (order: OrderRecord, mode: PaymentMode, tipOverridePaise = 0) => {
-    if (!canBill) return;
+    if (!canBill || !rolePermissions.canSettlePayments) return;
     const result = markGuestOrderPaid({
       orderId: order.id,
       paymentMode: mode,
@@ -684,7 +684,7 @@ export const PosPage: React.FC = () => {
                   : 'Single running bill — add more items or Complete Order to close.'}
               </p>
             </div>
-            {confirmVoid ? (
+            {rolePermissions.canVoidBills && (confirmVoid ? (
               <div className="flex shrink-0 items-center gap-1">
                 <button
                   type="button"
@@ -716,7 +716,7 @@ export const PosPage: React.FC = () => {
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
-            )}
+            ))}
           </div>
         )}
       </div>
@@ -823,6 +823,7 @@ export const PosPage: React.FC = () => {
       {/* Discount + Totals + Payment + Save Bill / Complete Order Footer */}
       <div className="border-t border-stone-200 bg-stone-50/70 p-4">
         {/* Discount Toggle & Editor */}
+        {rolePermissions.canApplyDiscounts && (
         <div className="mb-3">
           <button
             type="button"
@@ -924,6 +925,7 @@ export const PosPage: React.FC = () => {
             </div>
           )}
         </div>
+        )}
 
         {/* Price Summary */}
         <div className="mb-3 space-y-1 text-xs text-stone-600 tabular-nums">
@@ -1114,6 +1116,7 @@ export const PosPage: React.FC = () => {
             </span>
           </button>
 
+          {rolePermissions.canSettlePayments && (
           <button
             type="button"
             disabled={!canBill || cart.length === 0}
@@ -1135,6 +1138,7 @@ export const PosPage: React.FC = () => {
                 : 'Prints bill directly'}
             </span>
           </button>
+          )}
         </div>
       </div>
     </div>

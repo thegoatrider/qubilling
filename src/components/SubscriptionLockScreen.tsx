@@ -82,7 +82,7 @@ export const SubscriptionLockScreen: React.FC<SubscriptionLockScreenProps> = ({
             className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-[#16A34A] px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-[#15803D]"
           >
             <MessageCircle className="h-4 w-4" />
-            <span>Renew on WhatsApp</span>
+            <span>{reason === 'none' ? 'Activate on WhatsApp' : 'Renew on WhatsApp'}</span>
           </a>
 
           <button

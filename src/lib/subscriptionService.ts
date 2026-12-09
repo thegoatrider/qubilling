@@ -13,7 +13,7 @@ const CLOCK_SKEW_TOLERANCE_MS = 60 * 1000; // 1 minute tolerance for minor NTP d
 const SUBSCRIPTION_CACHE_PREFIX = 'qubilling_subscription_cache_v1_';
 const LATEST_SERVER_TIME_KEY = 'qubilling_latest_server_time_v1';
 
-const ACTIVE_STATUSES = new Set(['active', 'trial', 'trialing', 'complimentary']);
+const ACTIVE_STATUSES = new Set(['active', 'trial']);
 
 export interface SubscriptionUserSnapshot {
   id?: string;
@@ -50,9 +50,11 @@ export type SubscriptionLockReason =
 export interface SubscriptionAccessResult {
   allowed: boolean;
   reason: SubscriptionLockReason;
+  status: string;
   planName: string | null;
   daysRemaining: number | null;
   expiresAt: string | null;
+  serverTime: string | null;
   showExpiryBanner: boolean;
   requiresOnlineCheck: boolean;
 }
@@ -264,9 +266,11 @@ export function evaluateSubscriptionAccess(
     return {
       allowed: false,
       reason: 'clock_tamper',
+      status: cached?.status ?? 'unverified',
       planName: cached?.plan_name ?? null,
       daysRemaining: null,
       expiresAt: cached?.expires_at ?? null,
+      serverTime: cached?.server_time ?? null,
       showExpiryBanner: false,
       requiresOnlineCheck: true,
     };
@@ -276,9 +280,11 @@ export function evaluateSubscriptionAccess(
     return {
       allowed: false,
       reason: 'unverified',
+      status: 'unverified',
       planName: null,
       daysRemaining: null,
       expiresAt: null,
+      serverTime: null,
       showExpiryBanner: false,
       requiresOnlineCheck: true,
     };
@@ -288,9 +294,11 @@ export function evaluateSubscriptionAccess(
     return {
       allowed: false,
       reason: 'none',
+      status: 'none',
       planName: cached.plan_name,
       daysRemaining: 0,
       expiresAt: cached.expires_at,
+      serverTime: cached.server_time,
       showExpiryBanner: false,
       requiresOnlineCheck: false,
     };
@@ -300,9 +308,11 @@ export function evaluateSubscriptionAccess(
     return {
       allowed: false,
       reason: 'expired',
+      status: cached.status,
       planName: cached.plan_name,
       daysRemaining: 0,
       expiresAt: cached.expires_at,
+      serverTime: cached.server_time,
       showExpiryBanner: false,
       requiresOnlineCheck: false,
     };
@@ -316,9 +326,11 @@ export function evaluateSubscriptionAccess(
     return {
       allowed: false,
       reason: 'expired',
+      status: 'expired',
       planName: cached.plan_name,
       daysRemaining: 0,
       expiresAt: cached.expires_at,
+      serverTime: cached.server_time,
       showExpiryBanner: false,
       requiresOnlineCheck: false,
     };
@@ -332,9 +344,11 @@ export function evaluateSubscriptionAccess(
     return {
       allowed: false,
       reason: 'offline_limit_exceeded',
+      status: cached.status,
       planName: cached.plan_name,
       daysRemaining: null,
       expiresAt: cached.expires_at,
+      serverTime: cached.server_time,
       showExpiryBanner: false,
       requiresOnlineCheck: true,
     };
@@ -347,9 +361,11 @@ export function evaluateSubscriptionAccess(
   return {
     allowed: true,
     reason: 'active',
+    status: cached.status,
     planName: cached.plan_name,
     daysRemaining,
     expiresAt: cached.expires_at,
+    serverTime: cached.server_time,
     showExpiryBanner: daysRemaining !== null && daysRemaining <= 7,
     requiresOnlineCheck: false,
   };

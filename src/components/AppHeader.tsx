@@ -405,7 +405,7 @@ export const AppHeader: React.FC = () => {
                 </span>
               </span>
             ))}
-          {!isDemoEngine && subscriptionCache && (
+          {!isDemoEngine && rolePermissions.canManageSubscription && subscriptionCache && (
             <span
               title={`Plan: ${subscriptionCache.plan_name || subscriptionCache.status}${
                 subscriptionCache.expires_at
@@ -427,6 +427,14 @@ export const AppHeader: React.FC = () => {
                   })}
                 </span>
               )}
+            </span>
+          )}
+          {!isDemoEngine && (
+            <span
+              title={`Signed in role: ${rolePermissions.label}`}
+              className="hidden rounded-lg border border-stone-200 bg-stone-50 px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-stone-600 md:inline-block"
+            >
+              {rolePermissions.label}
             </span>
           )}
           {user?.email && (

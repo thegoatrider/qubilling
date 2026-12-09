@@ -2,6 +2,7 @@ import type { QubillOrgRole } from './qubillApi';
 
 export interface RolePermissions {
   role: QubillOrgRole;
+  label: string;
   homeRoute: '/' | '/kitchen';
   canAccessPos: boolean;
   canAccessKds: boolean;
@@ -9,12 +10,20 @@ export interface RolePermissions {
   canAccessReports: boolean;
   canAccessAdmin: boolean;
   canEditOrgSettings: boolean;
+  canManageMenuAndInventory: boolean;
+  canManageOutlets: boolean;
+  canManageStaff: boolean;
+  canManageSubscription: boolean;
   canViewBillingLinks: boolean;
+  canSettlePayments: boolean;
+  canApplyDiscounts: boolean;
+  canVoidBills: boolean;
 }
 
 const ROLE_PERMISSIONS_MAP: Record<QubillOrgRole, RolePermissions> = {
   owner: {
     role: 'owner',
+    label: 'Owner',
     homeRoute: '/',
     canAccessPos: true,
     canAccessKds: true,
@@ -22,10 +31,18 @@ const ROLE_PERMISSIONS_MAP: Record<QubillOrgRole, RolePermissions> = {
     canAccessReports: true,
     canAccessAdmin: true,
     canEditOrgSettings: true,
+    canManageMenuAndInventory: true,
+    canManageOutlets: true,
+    canManageStaff: true,
+    canManageSubscription: true,
     canViewBillingLinks: true,
+    canSettlePayments: true,
+    canApplyDiscounts: true,
+    canVoidBills: true,
   },
   admin: {
     role: 'admin',
+    label: 'Admin',
     homeRoute: '/',
     canAccessPos: true,
     canAccessKds: true,
@@ -33,10 +50,18 @@ const ROLE_PERMISSIONS_MAP: Record<QubillOrgRole, RolePermissions> = {
     canAccessReports: true,
     canAccessAdmin: true,
     canEditOrgSettings: true,
+    canManageMenuAndInventory: true,
+    canManageOutlets: true,
+    canManageStaff: true,
+    canManageSubscription: true,
     canViewBillingLinks: true,
+    canSettlePayments: true,
+    canApplyDiscounts: true,
+    canVoidBills: true,
   },
   manager: {
     role: 'manager',
+    label: 'Manager',
     homeRoute: '/',
     canAccessPos: true,
     canAccessKds: true,
@@ -44,10 +69,18 @@ const ROLE_PERMISSIONS_MAP: Record<QubillOrgRole, RolePermissions> = {
     canAccessReports: true,
     canAccessAdmin: true,
     canEditOrgSettings: false,
+    canManageMenuAndInventory: true,
+    canManageOutlets: false,
+    canManageStaff: false,
+    canManageSubscription: false,
     canViewBillingLinks: false,
+    canSettlePayments: true,
+    canApplyDiscounts: true,
+    canVoidBills: true,
   },
   cashier: {
     role: 'cashier',
+    label: 'Cashier',
     homeRoute: '/',
     canAccessPos: true,
     canAccessKds: false,
@@ -55,10 +88,18 @@ const ROLE_PERMISSIONS_MAP: Record<QubillOrgRole, RolePermissions> = {
     canAccessReports: false,
     canAccessAdmin: false,
     canEditOrgSettings: false,
+    canManageMenuAndInventory: false,
+    canManageOutlets: false,
+    canManageStaff: false,
+    canManageSubscription: false,
     canViewBillingLinks: false,
+    canSettlePayments: true,
+    canApplyDiscounts: true,
+    canVoidBills: false,
   },
   kitchen: {
     role: 'kitchen',
+    label: 'Kitchen',
     homeRoute: '/kitchen',
     canAccessPos: false,
     canAccessKds: true,
@@ -66,10 +107,18 @@ const ROLE_PERMISSIONS_MAP: Record<QubillOrgRole, RolePermissions> = {
     canAccessReports: false,
     canAccessAdmin: false,
     canEditOrgSettings: false,
+    canManageMenuAndInventory: false,
+    canManageOutlets: false,
+    canManageStaff: false,
+    canManageSubscription: false,
     canViewBillingLinks: false,
+    canSettlePayments: false,
+    canApplyDiscounts: false,
+    canVoidBills: false,
   },
   staff: {
     role: 'staff',
+    label: 'Staff',
     homeRoute: '/',
     canAccessPos: true,
     canAccessKds: true,
@@ -77,7 +126,14 @@ const ROLE_PERMISSIONS_MAP: Record<QubillOrgRole, RolePermissions> = {
     canAccessReports: false,
     canAccessAdmin: false,
     canEditOrgSettings: false,
+    canManageMenuAndInventory: false,
+    canManageOutlets: false,
+    canManageStaff: false,
+    canManageSubscription: false,
     canViewBillingLinks: false,
+    canSettlePayments: false,
+    canApplyDiscounts: false,
+    canVoidBills: false,
   },
 };
 
@@ -89,5 +145,5 @@ export function getRolePermissions(
     return ROLE_PERMISSIONS_MAP.owner;
   }
   const normalized = (role || '').toLowerCase() as QubillOrgRole;
-  return ROLE_PERMISSIONS_MAP[normalized] || ROLE_PERMISSIONS_MAP.owner;
+  return ROLE_PERMISSIONS_MAP[normalized] || ROLE_PERMISSIONS_MAP.staff;
 }

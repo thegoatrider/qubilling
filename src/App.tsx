@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { AlertTriangle, ExternalLink, X } from 'lucide-react';
+import { AlertTriangle, ExternalLink, LogOut, ShieldAlert, X } from 'lucide-react';
 import { AuthProvider, useAuth } from './store/authStore';
 import { PosStoreProvider } from './store/posStore';
 import { QUBILL_BILLING_URL } from './lib/qubillApi';
@@ -24,12 +24,14 @@ const ProtectedStaffApp: React.FC = () => {
     activeOrg,
     activeOutlet,
     rolePermissions,
+    isStaffDeactivated,
     isDemoEngine,
     canBill,
     subscriptionCache,
     subscriptionAccess,
     subscriptionChecking,
     refreshSubscription,
+    signOut,
   } = useAuth();
 
   const [expiryBannerDismissed, setExpiryBannerDismissed] = useState(false);
@@ -85,6 +87,33 @@ const ProtectedStaffApp: React.FC = () => {
 
   if (!user) {
     return <LoginPage />;
+  }
+
+  if (isStaffDeactivated) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F7F6F3] px-4 py-10">
+        <div className="w-full max-w-md rounded-3xl border border-stone-200 bg-white p-7 text-center shadow-sm">
+          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-red-50 text-red-600 ring-1 ring-red-200">
+            <ShieldAlert className="h-7 w-7" />
+          </div>
+          <h1 className="text-xl font-extrabold tracking-tight text-zinc-900">
+            Account Deactivated
+          </h1>
+          <p className="mt-2.5 text-sm leading-relaxed text-stone-600">
+            Your staff access for this organization has been deactivated by an Owner or Admin.
+            Please contact your manager if you need access restored.
+          </p>
+          <button
+            type="button"
+            onClick={() => void signOut()}
+            className="mt-6 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-zinc-900 px-5 py-2.5 text-sm font-bold text-white transition hover:bg-zinc-800"
+          >
+            <LogOut className="h-4 w-4" />
+            <span>Sign Out</span>
+          </button>
+        </div>
+      </div>
+    );
   }
 
   const license = activeOrg?.license ?? null;

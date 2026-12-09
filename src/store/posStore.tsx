@@ -209,6 +209,35 @@ export interface PosStoreContextValue {
   demoResetting: boolean;
 }
 
+/**
+ * Returns the active unprinted/held order for a table or takeaway slot, if any.
+ * A dine-in table with a held order (KOT saved, final bill not printed) is occupied
+ * and cannot have a second concurrent order started on it.
+ */
+export function findOpenHeldOrderForSlot(
+  orders: OrderRecord[],
+  slotKey: string,
+  orderType: 'dine_in' | 'takeaway',
+  tableNumber?: number
+): OrderRecord | undefined {
+  return orders.find(
+    (o) =>
+      o.baseStatus === 'held' &&
+      (o.slotKey === slotKey ||
+        (orderType === 'dine_in' &&
+          o.orderType === 'dine_in' &&
+          o.tableNumber === (tableNumber ?? 1)))
+  );
+}
+
+/**
+ * Returns true when a dine-in table is occupied (has an open held bill whose KOT
+ * has been saved and whose final bill has not yet been printed/completed).
+ */
+export function isTableOccupied(orders: OrderRecord[], tableNumber: number): boolean {
+  return Boolean(findOpenHeldOrderForSlot(orders, `table-${tableNumber}`, 'dine_in', tableNumber));
+}
+
 const PosStoreContext = createContext<PosStoreContextValue | null>(null);
 
 export const PosStoreProvider: React.FC<{
@@ -920,8 +949,11 @@ export const PosStoreProvider: React.FC<{
     (params: SaveOpenBillParams) => {
       const { nextState, order, newKots } = commit((prev) => {
         const now = new Date();
-        const existing = prev.orders.find(
-          (o) => o.baseStatus === 'held' && o.slotKey === params.slotKey
+        const existing = findOpenHeldOrderForSlot(
+          prev.orders,
+          params.slotKey,
+          params.orderType,
+          params.tableNumber
         );
 
         const matchedTable =
@@ -1051,8 +1083,11 @@ export const PosStoreProvider: React.FC<{
         const now = new Date();
         const existing = params.openOrderId
           ? prev.orders.find((o) => o.id === params.openOrderId && o.baseStatus === 'held')
-          : prev.orders.find(
-              (o) => o.baseStatus === 'held' && o.slotKey === params.slotKey
+          : findOpenHeldOrderForSlot(
+              prev.orders,
+              params.slotKey,
+              params.orderType,
+              params.tableNumber
             );
 
         const nextOrderSeq = existing ? prev.orderSeq : prev.orderSeq + 1;

@@ -33,6 +33,8 @@ import {
   type Station,
 } from '../lib/pricing-tax-engine';
 import type { LocalKotTicket } from '../lib/kot-router';
+import { directPrinter } from '../lib/directPrinter';
+import { renderStructuredJobToAscii, type StructuredPrintJobData } from '../lib/escpos';
 import { buildKotPrintJob, buildReceiptPrintJob } from '../lib/printJobBuilders';
 import { triggerHaptic } from '../lib/haptics';
 import { playKotPrintSound } from '../lib/soundEffects';
@@ -148,12 +150,13 @@ export const PosPage: React.FC = () => {
   const [settlePayMode, setSettlePayMode] = useState<PaymentMode>('upi');
   const [settleTipRupees, setSettleTipRupees] = useState<string>('');
 
-  // Print preview modal (strictly KOTs for Save Bill; strictly GST Bill for Complete Order)
+  // Print preview modal (only opened manually via banner "View", never auto-popped on Save/Complete)
   const [printPreview, setPrintPreview] = useState<{
     order?: OrderRecord;
     kots?: LocalKotTicket[];
     initialTab?: 'receipt' | string;
   } | null>(null);
+  const [directPrintAscii, setDirectPrintAscii] = useState<string>('');
 
   // Open/saved running bills across all tables & takeaway
   const openHeldOrders = useMemo(
@@ -164,7 +167,13 @@ export const PosPage: React.FC = () => {
   const openHeldBySlot = useMemo(() => {
     const map = new Map<string, OrderRecord>();
     for (const o of openHeldOrders) {
-      if (o.slotKey) map.set(o.slotKey, o);
+      if (o.slotKey) {
+        map.set(o.slotKey, o);
+      } else if (o.orderType === 'dine_in' && o.tableNumber != null) {
+        map.set(`table-${o.tableNumber}`, o);
+      } else if (o.orderType === 'takeaway') {
+        map.set('takeaway', o);
+      }
     }
     return map;
   }, [openHeldOrders]);
@@ -400,7 +409,59 @@ export const PosPage: React.FC = () => {
     [cart]
   );
 
-  // Save Bill -> saves/updates the single open bill for this table/takeaway & prints KOT(s) immediately
+  const executeDirectPrint = async (
+    jobs: StructuredPrintJobData[],
+    formatSuccessMessage: (printerLabel: string) => string,
+    previewPayload: {
+      order?: OrderRecord;
+      kots?: LocalKotTicket[];
+      initialTab?: 'receipt' | string;
+    }
+  ) => {
+    if (jobs.length === 0) return;
+
+    if (
+      hardwarePrinter.connected ||
+      hardwarePrinter.transport !== null ||
+      hardwarePrinter.savedPrinter !== null
+    ) {
+      const res = await printJobsSilently(jobs);
+      if (res.printed) {
+        const printerLabel =
+          res.deviceName ||
+          hardwarePrinter.deviceName ||
+          hardwarePrinter.savedPrinter?.deviceName ||
+          'Thermal Printer';
+        setSilentPrintBanner({
+          message: formatSuccessMessage(printerLabel),
+          previewPayload,
+        });
+        setTimeout(() => setSilentPrintBanner(null), 4500);
+        return;
+      }
+      if (directPrinter.isNativeAndroidBluetooth()) {
+        setSilentPrintBanner({
+          message: `Printer error: ${
+            res.error || 'Could not reach saved printer. Check printer power/Bluetooth.'
+          }`,
+          previewPayload,
+        });
+        setTimeout(() => setSilentPrintBanner(null), 6000);
+        return;
+      }
+    }
+
+    // Browser / OS printer fallback: print directly via hidden #thermal-print-area without opening preview modal
+    const combinedAscii = jobs
+      .map((j) => renderStructuredJobToAscii(j, state.printer.paperWidth))
+      .join('\n\n--------------------------------\n\n');
+    setDirectPrintAscii(combinedAscii);
+    setTimeout(() => {
+      window.print();
+    }, 60);
+  };
+
+  // Save Bill -> saves/updates the single open bill for this table/takeaway & prints KOT(s) directly
   const handleSaveBill = async () => {
     if (!canBill || cart.length === 0) return;
 
@@ -422,33 +483,16 @@ export const PosPage: React.FC = () => {
 
     if (newKots.length > 0) {
       const payload = { kots: newKots, initialTab: newKots[0].id };
-      if (hardwarePrinter.connected || hardwarePrinter.transport !== null || hardwarePrinter.savedPrinter !== null) {
-        const res = await printJobsSilently(
-          newKots.map((k) => buildKotPrintJob(state.restaurant, k))
-        );
-        if (res.printed) {
-          const printerLabel =
-            res.deviceName || hardwarePrinter.deviceName || hardwarePrinter.savedPrinter?.deviceName || 'Thermal Printer';
-          setSilentPrintBanner({
-            message: `Printed ${newKots.length} KOT${newKots.length > 1 ? 's' : ''} directly to ${printerLabel}`,
-            previewPayload: payload,
-          });
-          setTimeout(() => setSilentPrintBanner(null), 4000);
-          return;
-        }
-        if (res.error) {
-          setSilentPrintBanner({
-            message: `Printer error: ${res.error}`,
-            previewPayload: payload,
-          });
-          setTimeout(() => setSilentPrintBanner(null), 6000);
-        }
-      }
-      setPrintPreview(payload);
+      await executeDirectPrint(
+        newKots.map((k) => buildKotPrintJob(state.restaurant, k)),
+        (printerLabel) =>
+          `Printed ${newKots.length} KOT${newKots.length > 1 ? 's' : ''} directly to ${printerLabel}`,
+        payload
+      );
     }
   };
 
-  // Complete Order -> does NOT print KOT; consolidates & prints GST Bill immediately and closes table/takeaway
+  // Complete Order -> does NOT print KOT; consolidates & prints GST Bill directly and closes table/takeaway
   const handleCompleteOrder = async () => {
     if (!canBill || cart.length === 0) return;
     if (activeDiscount && !discountReason.trim()) {
@@ -481,29 +525,11 @@ export const PosPage: React.FC = () => {
     triggerHaptic('success');
 
     const payload = { order, kots: [] as LocalKotTicket[], initialTab: 'receipt' as const };
-    if (hardwarePrinter.connected || hardwarePrinter.transport !== null || hardwarePrinter.savedPrinter !== null) {
-      const res = await printJobsSilently([buildReceiptPrintJob(state.restaurant, order)]);
-      if (res.printed) {
-        const printerLabel =
-          res.deviceName || hardwarePrinter.deviceName || hardwarePrinter.savedPrinter?.deviceName || 'Thermal Printer';
-        setSilentPrintBanner({
-          message: `Printed Bill ${order.invoiceNumber} directly to ${printerLabel}`,
-          previewPayload: payload,
-        });
-        setTimeout(() => setSilentPrintBanner(null), 4500);
-        return;
-      }
-      if (res.error) {
-        setSilentPrintBanner({
-          message: `Printer error: ${res.error}`,
-          previewPayload: payload,
-        });
-        setTimeout(() => setSilentPrintBanner(null), 6000);
-      }
-    }
-
-    // Fallback: preview modal showing ONLY the GST bill directly (no KOT!)
-    setPrintPreview(payload);
+    await executeDirectPrint(
+      [buildReceiptPrintJob(state.restaurant, order)],
+      (printerLabel) => `Printed Bill ${order.invoiceNumber} directly to ${printerLabel}`,
+      payload
+    );
   };
 
   const handleSettleGuestOrder = async (order: OrderRecord, mode: PaymentMode, tipOverridePaise = 0) => {
@@ -524,24 +550,16 @@ export const PosPage: React.FC = () => {
         kots: result.kots,
         initialTab: 'receipt' as const,
       };
-      if (hardwarePrinter.connected || hardwarePrinter.transport !== null || hardwarePrinter.savedPrinter !== null) {
-        const jobs = [
-          buildReceiptPrintJob(state.restaurant, result.order),
-          ...result.kots.map((k) => buildKotPrintJob(state.restaurant, k)),
-        ];
-        const res = await printJobsSilently(jobs);
-        if (res.printed) {
-          const printerLabel =
-            res.deviceName || hardwarePrinter.deviceName || hardwarePrinter.savedPrinter?.deviceName || 'Thermal Printer';
-          setSilentPrintBanner({
-            message: `Printed Guest Bill ${result.order.invoiceNumber} + ${result.kots.length} KOT(s) to ${printerLabel}`,
-            previewPayload: payload,
-          });
-          setTimeout(() => setSilentPrintBanner(null), 4500);
-          return;
-        }
-      }
-      setPrintPreview(payload);
+      const jobs = [
+        buildReceiptPrintJob(state.restaurant, result.order),
+        ...result.kots.map((k) => buildKotPrintJob(state.restaurant, k)),
+      ];
+      await executeDirectPrint(
+        jobs,
+        (printerLabel) =>
+          `Printed Guest Bill ${result.order.invoiceNumber} + ${result.kots.length} KOT(s) to ${printerLabel}`,
+        payload
+      );
     }
   };
 
@@ -624,6 +642,11 @@ export const PosPage: React.FC = () => {
               <span className="rounded-lg bg-orange-50 px-2 py-0.5 text-xs font-bold text-[#C2410C]">
                 {orderType === 'takeaway' ? 'Takeaway' : activeTableLabel}
               </span>
+              {activeOpenOrder && orderType === 'dine_in' && (
+                <span className="rounded-lg bg-amber-100 px-2 py-0.5 text-[11px] font-extrabold uppercase tracking-wide text-amber-900">
+                  Occupied
+                </span>
+              )}
             </div>
             <p className="mt-0.5 text-[11px] text-stone-500">
               {totalItemCount === 0
@@ -651,11 +674,14 @@ export const PosPage: React.FC = () => {
               <div className="flex items-center gap-1.5 text-xs font-bold text-[#C2410C]">
                 <Lock className="h-3.5 w-3.5 shrink-0" />
                 <span>
-                  Open Bill · {activeOpenOrder.orderNumber} ({activeOpenOrder.tableLabel})
+                  {activeOpenOrder.orderType === 'dine_in' ? 'Occupied' : 'Open Bill'} ·{' '}
+                  {activeOpenOrder.orderNumber} ({activeOpenOrder.tableLabel})
                 </span>
               </div>
               <p className="mt-0.5 text-[11px] text-orange-900/80">
-                Single running bill — add more items or Complete Order to close.
+                {activeOpenOrder.orderType === 'dine_in'
+                  ? 'KOT saved, bill not printed yet — new orders cannot start on this table. Add items or Complete Order to free table.'
+                  : 'Single running bill — add more items or Complete Order to close.'}
               </p>
             </div>
             {confirmVoid ? (
@@ -1175,7 +1201,7 @@ export const PosPage: React.FC = () => {
                     const t = table.number;
                     const slot = `table-${t}`;
                     const active = selectedTable === t;
-                    const isHeld = openHeldBySlot.has(slot);
+                    const isOccupied = openHeldBySlot.has(slot);
                     const hasKitchen =
                       activeKitchenTables.has(table.label) ||
                       activeKitchenTables.has(`Table ${t}`);
@@ -1189,32 +1215,40 @@ export const PosPage: React.FC = () => {
                           setConfirmVoid(false);
                         }}
                         title={
-                          isHeld
-                            ? `${table.label} has an open saved bill (tap to view/add items)`
+                          isOccupied
+                            ? `${table.label} is Occupied (KOT saved, bill not printed yet) — tap to view/add items or complete bill`
                             : `Select ${table.label}`
                         }
-                        className={`relative flex h-10 min-w-[42px] shrink-0 items-center justify-center rounded-xl px-2.5 text-sm font-bold transition tabular-nums ${
+                        aria-label={isOccupied ? `${table.label} Occupied` : table.label}
+                        className={`relative flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl px-2.5 text-sm font-bold transition tabular-nums ${
                           active
-                            ? 'bg-[#C2410C] text-white shadow-xs'
-                            : isHeld
-                            ? 'border-2 border-[#C2410C]/60 bg-orange-50 text-[#C2410C]'
+                            ? isOccupied
+                              ? 'bg-[#C2410C] text-white shadow-xs ring-2 ring-amber-400/70'
+                              : 'bg-[#C2410C] text-white shadow-xs'
+                            : isOccupied
+                            ? 'border-2 border-amber-500/80 bg-amber-50 text-amber-900 hover:bg-amber-100/80'
                             : 'border border-stone-200 bg-white text-stone-700 hover:border-stone-300 hover:bg-stone-50'
                         }`}
                       >
-                        T{t}
+                        <span>T{t}</span>
+                        {isOccupied && (
+                          <span
+                            className={`rounded-md px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wide ${
+                              active
+                                ? 'bg-white/20 text-white'
+                                : 'bg-amber-500/20 text-amber-900'
+                            }`}
+                          >
+                            Occupied
+                          </span>
+                        )}
                         {hasPending && (
                           <span
                             title="Pending guest payment"
                             className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-amber-500 ring-2 ring-[#F7F6F3]"
                           />
                         )}
-                        {!hasPending && isHeld && (
-                          <span
-                            title="Open saved bill"
-                            className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-[#C2410C] ring-2 ring-[#F7F6F3]"
-                          />
-                        )}
-                        {!hasPending && !isHeld && hasKitchen && (
+                        {!hasPending && !isOccupied && hasKitchen && (
                           <span
                             title="Active in kitchen"
                             className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-emerald-500 ring-2 ring-[#F7F6F3]"
@@ -1329,7 +1363,7 @@ export const PosPage: React.FC = () => {
             <div className="mb-4 flex flex-wrap items-center gap-2 rounded-2xl border border-orange-200 bg-orange-50/70 px-3.5 py-2.5">
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#C2410C]">
                 <Lock className="h-3.5 w-3.5" />
-                Open Bills ({openHeldOrders.length}):
+                Occupied / Open Bills ({openHeldOrders.length}):
               </span>
               {openHeldOrders.map((ord) => {
                 const isSelected = ord.slotKey === activeSlotKey;
@@ -1618,7 +1652,11 @@ export const PosPage: React.FC = () => {
             </span>
             <span className="text-sm font-bold">
               {orderType === 'takeaway' ? 'Takeaway' : activeTableLabel}
-              {activeOpenOrder ? ' (Open Bill)' : ' Bill'}
+              {activeOpenOrder
+                ? orderType === 'dine_in'
+                  ? ' (Occupied)'
+                  : ' (Open Bill)'
+                : ' Bill'}
             </span>
           </div>
           <span className="text-base font-bold tabular-nums">
@@ -1640,7 +1678,7 @@ export const PosPage: React.FC = () => {
             <div className="flex items-center justify-between border-b border-stone-200 px-4 py-3">
               <h2 className="text-base font-bold text-zinc-900">
                 {activeOpenOrder
-                  ? `Open Bill · ${activeOpenOrder.tableLabel}`
+                  ? `${activeOpenOrder.orderType === 'dine_in' ? 'Occupied' : 'Open Bill'} · ${activeOpenOrder.tableLabel}`
                   : 'Current Bill'}
               </h2>
               <button
@@ -1807,7 +1845,18 @@ export const PosPage: React.FC = () => {
         </div>
       )}
 
-      {/* 58mm Thermal Preview Modal (KOTs only on Save Bill; GST Receipt only on Complete Order) */}
+      {/* Hidden print-only slip container for direct window.print() without modal */}
+      {!printPreview && directPrintAscii && (
+        <pre
+          id="thermal-print-area"
+          aria-hidden="true"
+          className="pointer-events-none fixed -left-[9999px] top-0 font-mono text-[11px] leading-[1.38] whitespace-pre text-black opacity-0"
+        >
+          {directPrintAscii}
+        </pre>
+      )}
+
+      {/* 58mm Thermal Preview Modal (only shown when explicitly opened via View) */}
       {printPreview && (
         <ThermalPrintModal
           restaurant={state.restaurant}

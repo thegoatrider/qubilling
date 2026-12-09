@@ -404,8 +404,8 @@ export const AdminTableManager: React.FC<AdminTableManagerProps> = ({ onNotify }
                       </span>
                     </div>
                     {isBusy && (
-                      <span className="mt-1 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
-                        Active bill
+                      <span className="mt-1 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-900">
+                        Occupied
                       </span>
                     )}
                   </div>

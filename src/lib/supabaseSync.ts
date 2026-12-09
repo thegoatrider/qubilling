@@ -433,10 +433,7 @@ export async function pushFullStateToSupabase(
   }
 
   if (state.menu.length > 0) {
-    const menuRes = await supabase
-      .from('menu_items')
-      .upsert(state.menu.map((m, i) => toMenuRow(scope, m, i)));
-    if (menuRes.error) throw new Error(menuRes.error.message);
+    await upsertMenuRows(state.menu.map((m, i) => toMenuRow(scope, m, i)));
   }
   if (state.stockVariables.length > 0) {
     const rows = [
@@ -468,6 +465,30 @@ export async function syncSettingsToSupabase(
     .from('restaurant_settings')
     .upsert(toSettingsRow(scope, state));
   if (error) throw new Error(error.message);
+}
+
+/**
+ * Upserts menu_items rows and gracefully falls back if the remote `menu_items`
+ * table does not yet have `has_half` / `half_price_paise` from migration 202612050001.
+ */
+async function upsertMenuRows(
+  rows: ReturnType<typeof toMenuRow>[]
+): Promise<void> {
+  if (!supabase || rows.length === 0) return;
+  const { error } = await supabase.from('menu_items').upsert(rows);
+  if (!error) return;
+  if (
+    error.message &&
+    (error.message.includes('has_half') || error.message.includes('half_price_paise'))
+  ) {
+    const legacyRows = rows.map(
+      ({ has_half: _hasHalf, half_price_paise: _halfPrice, ...rest }) => rest
+    );
+    const retry = await supabase.from('menu_items').upsert(legacyRows);
+    if (retry.error) throw new Error(retry.error.message);
+    return;
+  }
+  throw new Error(error.message);
 }
 
 /**
@@ -535,10 +556,7 @@ export async function syncMenuReplaceToSupabase(
   const delRes = await supabase.from('menu_items').delete().eq(column, value);
   if (delRes.error) throw new Error(delRes.error.message);
   if (menu.length > 0) {
-    const upsertRes = await supabase
-      .from('menu_items')
-      .upsert(menu.map((m, i) => toMenuRow(scope, m, i)));
-    if (upsertRes.error) throw new Error(upsertRes.error.message);
+    await upsertMenuRows(menu.map((m, i) => toMenuRow(scope, m, i)));
   }
 }
 
@@ -548,10 +566,7 @@ export async function syncMenuItemUpsertToSupabase(
   sortOrder = 0
 ): Promise<void> {
   if (!supabase || !scope.ownerId) return;
-  const { error } = await supabase
-    .from('menu_items')
-    .upsert(toMenuRow(scope, item, sortOrder));
-  if (error) throw new Error(error.message);
+  await upsertMenuRows([toMenuRow(scope, item, sortOrder)]);
 }
 
 export async function syncMenuItemDeleteToSupabase(

@@ -75,63 +75,6 @@ function hydrateCartFromOrder(order: OrderRecord): CartLine[] {
   }));
 }
 
-interface PosItemVisual {
-  icon: string;
-  bgClass: string;
-}
-
-const POS_ITEM_VISUAL_RULES: Array<{ keywords: string[]; visual: PosItemVisual }> = [
-  // Beverages
-  { keywords: ['matcha'], visual: { icon: '🍵', bgClass: 'bg-emerald-50 border-emerald-200/80' } },
-  { keywords: ['chai', 'tea'], visual: { icon: '🫖', bgClass: 'bg-amber-50 border-amber-200/80' } },
-  { keywords: ['cold brew', 'iced coffee', 'frappe', 'cold coffee'], visual: { icon: '🥤', bgClass: 'bg-stone-100 border-stone-300/80' } },
-  { keywords: ['flat white', 'cappuccino', 'latte', 'espresso', 'coffee', 'americano', 'mocha'], visual: { icon: '☕', bgClass: 'bg-amber-50 border-amber-200/80' } },
-  { keywords: ['smoothie', 'shake', 'milkshake', 'lassi'], visual: { icon: '🥤', bgClass: 'bg-rose-50 border-rose-200/80' } },
-  { keywords: ['yuzu', 'cooler', 'mojito', 'soda', 'lemonade', 'mocktail', 'spritz'], visual: { icon: '🍹', bgClass: 'bg-cyan-50 border-cyan-200/80' } },
-  { keywords: ['juice', 'orange', 'mango'], visual: { icon: '🧃', bgClass: 'bg-orange-50 border-orange-200/80' } },
-  { keywords: ['water', 'sparkling'], visual: { icon: '💧', bgClass: 'bg-sky-50 border-sky-200/80' } },
-  // Desserts
-  { keywords: ['tiramisu', 'cheesecake', 'cake', 'pastry', 'tart'], visual: { icon: '🍰', bgClass: 'bg-amber-50 border-amber-200/80' } },
-  { keywords: ['brownie', 'chocolate', 'fudge', 'lava'], visual: { icon: '🍫', bgClass: 'bg-stone-100 border-stone-300/80' } },
-  { keywords: ['croissant', 'danish', 'muffin', 'bun'], visual: { icon: '🥐', bgClass: 'bg-yellow-50 border-yellow-200/80' } },
-  { keywords: ['ice cream', 'gelato', 'sundae', 'kulfi'], visual: { icon: '🍨', bgClass: 'bg-pink-50 border-pink-200/80' } },
-  { keywords: ['cookie', 'biscuit'], visual: { icon: '🍪', bgClass: 'bg-amber-50 border-amber-200/80' } },
-  { keywords: ['gulab', 'jamun', 'halwa', 'rasmalai', 'kheer', 'pudding'], visual: { icon: '🍮', bgClass: 'bg-orange-50 border-orange-200/80' } },
-  // Food
-  { keywords: ['avocado', 'avo'], visual: { icon: '🥑', bgClass: 'bg-lime-50 border-lime-200/80' } },
-  { keywords: ['fries', 'potato', 'wedges'], visual: { icon: '🍟', bgClass: 'bg-yellow-50 border-yellow-200/80' } },
-  { keywords: ['panini', 'sandwich', 'melt', 'sando', 'toast', 'sub'], visual: { icon: '🥪', bgClass: 'bg-amber-50 border-amber-200/80' } },
-  { keywords: ['burger', 'slider'], visual: { icon: '🍔', bgClass: 'bg-orange-50 border-orange-200/80' } },
-  { keywords: ['pizza', 'flatbread', 'margherita', 'burrata'], visual: { icon: '🍕', bgClass: 'bg-red-50/80 border-red-200/80' } },
-  { keywords: ['pasta', 'rigatoni', 'penne', 'spaghetti', 'noodle', 'hakka', 'chowmein', 'ramen'], visual: { icon: '🍝', bgClass: 'bg-orange-50 border-orange-200/80' } },
-  { keywords: ['shakshuka', 'egg', 'omelette'], visual: { icon: '🍳', bgClass: 'bg-yellow-50 border-yellow-200/80' } },
-  { keywords: ['hummus', 'mezze', 'salad', 'bowl'], visual: { icon: '🥗', bgClass: 'bg-emerald-50 border-emerald-200/80' } },
-  { keywords: ['rice', 'biryani', 'pulao', 'risotto'], visual: { icon: '🍚', bgClass: 'bg-amber-50 border-amber-200/80' } },
-  { keywords: ['manchurian', 'chilli', 'paneer', 'tikka', 'curry', 'masala', 'dal', 'thali'], visual: { icon: '🍛', bgClass: 'bg-orange-50 border-orange-200/80' } },
-  { keywords: ['roll', 'wrap', 'kathi', 'taco', 'burrito'], visual: { icon: '🌯', bgClass: 'bg-amber-50 border-amber-200/80' } },
-  { keywords: ['momo', 'dumpling', 'dimsum', 'gyoza'], visual: { icon: '🥟', bgClass: 'bg-stone-100 border-stone-300/80' } },
-  { keywords: ['soup', 'broth'], visual: { icon: '🍲', bgClass: 'bg-orange-50 border-orange-200/80' } },
-  { keywords: ['steak', 'chicken', 'grill', 'kebab', 'tandoori'], visual: { icon: '🍗', bgClass: 'bg-red-50/80 border-red-200/80' } },
-  { keywords: ['bread', 'naan', 'roti', 'kulcha'], visual: { icon: '🫓', bgClass: 'bg-amber-50 border-amber-200/80' } },
-];
-
-/** Returns a large, high-clarity visual icon and tint for POS item tiles. */
-function getPosItemVisual(item: MenuItem): PosItemVisual {
-  const nameLower = item.name.toLowerCase();
-  for (const rule of POS_ITEM_VISUAL_RULES) {
-    if (rule.keywords.some((kw) => nameLower.includes(kw))) {
-      return rule.visual;
-    }
-  }
-  if (item.station === 'beverage') {
-    return { icon: '🥤', bgClass: 'bg-sky-50 border-sky-200/80' };
-  }
-  if (item.station === 'dessert') {
-    return { icon: '🍰', bgClass: 'bg-pink-50 border-pink-200/80' };
-  }
-  return { icon: '🍽️', bgClass: 'bg-orange-50/80 border-orange-200/80' };
-}
-
 export const PosPage: React.FC = () => {
   const { canBill } = useAuth();
   const {
@@ -1502,7 +1445,6 @@ export const PosPage: React.FC = () => {
               const hasMods = Boolean(item.modifiers && item.modifiers.length > 0);
               const hasHalf = Boolean(item.hasHalf && item.halfPricePaise != null);
               const needsModal = hasMods || hasHalf;
-              const visual = getPosItemVisual(item);
               return (
                 <div
                   key={item.id}
@@ -1544,13 +1486,13 @@ export const PosPage: React.FC = () => {
                     </button>
                   )}
 
-                  {/* Visual Display Box */}
+                  {/* Clean Blank Tile Header (no logo/photo) */}
                   <div>
                     <div
-                      className={`relative flex h-14 w-full items-center justify-center rounded-lg border transition-transform group-hover:scale-[1.01] sm:h-28 sm:rounded-xl ${
+                      className={`relative flex h-12 w-full items-center justify-center rounded-lg border sm:h-20 sm:rounded-xl ${
                         qty > 0
                           ? 'border-emerald-200 bg-white/90'
-                          : visual.bgClass
+                          : 'border-stone-200/80 bg-stone-50/70'
                       }`}
                     >
                       {/* Veg / Non-Veg indicator */}
@@ -1570,15 +1512,6 @@ export const PosPage: React.FC = () => {
                       {/* Station tag */}
                       <span className="absolute top-1.5 right-1.5 rounded-md bg-white/90 px-1 py-0.5 text-[8px] font-bold tracking-wider text-stone-500 uppercase shadow-2xs sm:top-2 sm:right-2 sm:px-1.5 sm:text-[10px]">
                         {item.station}
-                      </span>
-
-                      {/* Item Visual */}
-                      <span
-                        role="img"
-                        aria-label={item.name}
-                        className="text-2xl leading-none drop-shadow-xs transition-transform duration-150 group-hover:scale-110 sm:text-5xl"
-                      >
-                        {visual.icon}
                       </span>
 
                       {/* Options / Half pill */}

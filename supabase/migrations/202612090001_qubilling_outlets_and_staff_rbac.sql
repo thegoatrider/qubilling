@@ -13,12 +13,15 @@ BEGIN;
 
 -- 1. Extend public.organization_members safely (idempotent)
 ALTER TABLE public.organization_members
+  ADD COLUMN IF NOT EXISTS id uuid DEFAULT gen_random_uuid(),
   ADD COLUMN IF NOT EXISTS outlet_id uuid REFERENCES public.outlets(id) ON DELETE SET NULL,
   ADD COLUMN IF NOT EXISTS email text,
   ADD COLUMN IF NOT EXISTS full_name text,
   ADD COLUMN IF NOT EXISTS phone text,
   ADD COLUMN IF NOT EXISTS is_active boolean NOT NULL DEFAULT true,
   ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
+
+UPDATE public.organization_members SET id = gen_random_uuid() WHERE id IS NULL;
 
 -- Allow pending invites before user_id is claimed if user_id was NOT NULL
 DO $$

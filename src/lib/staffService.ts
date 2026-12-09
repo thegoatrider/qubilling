@@ -4,6 +4,7 @@ import type { QubillOrgRole, QubillOrganization, QubillOutlet } from './qubillAp
 
 export interface StaffMember {
   id: string;
+  has_row_id?: boolean;
   organization_id: string;
   user_id: string | null;
   outlet_id: string | null;
@@ -109,31 +110,43 @@ async function createStaffAuthAccount(
   return { userId: data.user?.id };
 }
 
-export async function listStaffMembers(organizationId: string): Promise<StaffMember[]> {
-  if (!supabase || !organizationId) return [];
+function mapStaffRow(row: Record<string, unknown>): StaffMember {
+  const orgId = String(row.organization_id || '');
+  const userId = row.user_id ? String(row.user_id) : null;
+  const email = String(row.email || '');
+  const hasRowId = Boolean(row.id);
+  const id = hasRowId
+    ? String(row.id)
+    : `${orgId}::${userId || email || Math.random().toString(36).slice(2)}`;
 
-  const { data, error } = await supabase
-    .from('organization_members')
-    .select('id, organization_id, user_id, outlet_id, email, full_name, phone, role, is_active, created_at')
-    .eq('organization_id', organizationId)
-    .order('created_at', { ascending: true });
-
-  if (error) {
-    throw new Error(error.message || 'Failed to load staff members');
-  }
-
-  return (data || []).map((row) => ({
-    id: String(row.id),
-    organization_id: String(row.organization_id),
-    user_id: row.user_id ? String(row.user_id) : null,
+  return {
+    id,
+    has_row_id: hasRowId,
+    organization_id: orgId,
+    user_id: userId,
     outlet_id: row.outlet_id ? String(row.outlet_id) : null,
-    email: String(row.email || ''),
+    email,
     full_name: String(row.full_name || ''),
     phone: String(row.phone || ''),
     role: normalizeRole(row.role as string),
     is_active: row.is_active !== false,
     created_at: row.created_at ? String(row.created_at) : undefined,
-  }));
+  };
+}
+
+export async function listStaffMembers(organizationId: string): Promise<StaffMember[]> {
+  if (!supabase || !organizationId) return [];
+
+  const { data, error } = await supabase
+    .from('organization_members')
+    .select('*')
+    .eq('organization_id', organizationId);
+
+  if (error) {
+    throw new Error(error.message || 'Failed to load staff members');
+  }
+
+  return ((data || []) as Record<string, unknown>[]).map(mapStaffRow);
 }
 
 export async function upsertStaffMember(
@@ -153,10 +166,13 @@ export async function upsertStaffMember(
     warning = authRes.warning;
   }
 
+  const realMemberId =
+    input.memberId && !input.memberId.includes('::') ? input.memberId : null;
+
   // Prefer SECURITY DEFINER RPC when available
   const { data: rpcData, error: rpcError } = await supabase.rpc('qubilling_upsert_staff_member', {
     p_organization_id: input.organizationId,
-    p_member_id: input.memberId ?? null,
+    p_member_id: realMemberId,
     p_email: cleanEmail,
     p_full_name: input.fullName.trim(),
     p_phone: input.phone?.trim() || null,
@@ -166,19 +182,8 @@ export async function upsertStaffMember(
   });
 
   if (!rpcError && rpcData) {
-    const row = rpcData as Record<string, unknown>;
     return {
-      member: {
-        id: String(row.id),
-        organization_id: String(row.organization_id),
-        user_id: row.user_id ? String(row.user_id) : authUserId ?? null,
-        outlet_id: row.outlet_id ? String(row.outlet_id) : null,
-        email: String(row.email || cleanEmail),
-        full_name: String(row.full_name || input.fullName),
-        phone: String(row.phone || input.phone || ''),
-        role: normalizeRole(row.role as string),
-        is_active: row.is_active !== false,
-      },
+      member: mapStaffRow(rpcData as Record<string, unknown>),
       warning,
     };
   }
@@ -199,27 +204,37 @@ export async function upsertStaffMember(
     ...(authUserId ? { user_id: authUserId } : {}),
   };
 
-  if (input.memberId) {
+  if (realMemberId) {
     const { data, error } = await supabase
       .from('organization_members')
       .update(payload)
-      .eq('id', input.memberId)
+      .eq('id', realMemberId)
       .eq('organization_id', input.organizationId)
       .select()
       .single();
     if (error) throw new Error(error.message || 'Failed to update staff member');
     return {
-      member: {
-        id: String(data.id),
-        organization_id: String(data.organization_id),
-        user_id: data.user_id ? String(data.user_id) : null,
-        outlet_id: data.outlet_id ? String(data.outlet_id) : null,
-        email: String(data.email || cleanEmail),
-        full_name: String(data.full_name || input.fullName),
-        phone: String(data.phone || ''),
-        role: normalizeRole(data.role as string),
-        is_active: data.is_active !== false,
-      },
+      member: mapStaffRow(data as Record<string, unknown>),
+      warning,
+    };
+  }
+
+  if (input.memberId && input.memberId.includes('::')) {
+    const [, compositeKey] = input.memberId.split('::');
+    const query = supabase
+      .from('organization_members')
+      .update(payload)
+      .eq('organization_id', input.organizationId);
+    const { data, error } = await (
+      compositeKey.includes('@')
+        ? query.eq('email', compositeKey)
+        : query.eq('user_id', compositeKey)
+    )
+      .select()
+      .single();
+    if (error) throw new Error(error.message || 'Failed to update staff member');
+    return {
+      member: mapStaffRow(data as Record<string, unknown>),
       warning,
     };
   }
@@ -232,17 +247,7 @@ export async function upsertStaffMember(
   if (error) throw new Error(error.message || 'Failed to create staff member');
 
   return {
-    member: {
-      id: String(data.id),
-      organization_id: String(data.organization_id),
-      user_id: data.user_id ? String(data.user_id) : null,
-      outlet_id: data.outlet_id ? String(data.outlet_id) : null,
-      email: String(data.email || cleanEmail),
-      full_name: String(data.full_name || input.fullName),
-      phone: String(data.phone || ''),
-      role: normalizeRole(data.role as string),
-      is_active: data.is_active !== false,
-    },
+    member: mapStaffRow(data as Record<string, unknown>),
     warning,
   };
 }
@@ -254,22 +259,42 @@ export async function setStaffMemberActive(
 ): Promise<void> {
   if (!supabase) throw new Error('Supabase is not configured');
 
-  const { error: rpcError } = await supabase.rpc('qubilling_upsert_staff_member', {
-    p_organization_id: organizationId,
-    p_member_id: memberId,
-    p_is_active: isActive,
-  });
+  const realMemberId = !memberId.includes('::') ? memberId : null;
 
-  if (!rpcError) return;
-  if (!isRpcMissingError(rpcError)) {
-    throw new Error(rpcError.message || 'Failed to update staff status');
+  if (realMemberId) {
+    const { error: rpcError } = await supabase.rpc('qubilling_upsert_staff_member', {
+      p_organization_id: organizationId,
+      p_member_id: realMemberId,
+      p_is_active: isActive,
+    });
+
+    if (!rpcError) return;
+    if (!isRpcMissingError(rpcError)) {
+      throw new Error(rpcError.message || 'Failed to update staff status');
+    }
+
+    const { error } = await supabase
+      .from('organization_members')
+      .update({ is_active: isActive })
+      .eq('id', realMemberId)
+      .eq('organization_id', organizationId);
+
+    if (error) {
+      throw new Error(error.message || 'Failed to update staff status');
+    }
+    return;
   }
 
-  const { error } = await supabase
+  const [, compositeKey] = memberId.split('::');
+  const query = supabase
     .from('organization_members')
     .update({ is_active: isActive })
-    .eq('id', memberId)
     .eq('organization_id', organizationId);
+  const { error } = await (
+    compositeKey.includes('@')
+      ? query.eq('email', compositeKey)
+      : query.eq('user_id', compositeKey)
+  );
 
   if (error) {
     throw new Error(error.message || 'Failed to update staff status');

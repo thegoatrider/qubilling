@@ -441,9 +441,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [bootstrap?.user?.is_demo_engine, isPlatformAdmin]
   );
 
-  const activeRole = membershipOverride?.role ?? activeOrg?.role ?? organizations[0]?.role ?? null;
+  const isOrgOwner = Boolean(activeOrg?.owner_id && userId && activeOrg.owner_id === userId);
+  const activeRole: QubillOrgRole | null = isOrgOwner
+    ? 'owner'
+    : membershipOverride?.role ?? activeOrg?.role ?? organizations[0]?.role ?? 'owner';
   const isStaffDeactivated = Boolean(
-    !isDemoEngine && membershipOverride && membershipOverride.is_active === false
+    !isDemoEngine && !isOrgOwner && membershipOverride && membershipOverride.is_active === false
   );
   const rolePermissions = useMemo(
     () => getRolePermissions(activeRole, isDemoEngine),

@@ -34,7 +34,14 @@ CREATE INDEX IF NOT EXISTS idx_org_members_org_email
 CREATE INDEX IF NOT EXISTS idx_org_members_user_id
   ON public.organization_members (user_id);
 
--- 2. RLS policies for public.outlets (Owner/Admin can manage outlets in their org)
+-- 2. RLS policies for public.organizations & public.outlets (Owner/Admin can manage)
+DROP POLICY IF EXISTS "qubilling_orgs_owner_insert" ON public.organizations;
+CREATE POLICY "qubilling_orgs_owner_insert"
+  ON public.organizations
+  FOR INSERT
+  TO authenticated
+  WITH CHECK (owner_id = (select auth.uid()));
+
 ALTER TABLE public.outlets ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "qubilling_outlets_select" ON public.outlets;

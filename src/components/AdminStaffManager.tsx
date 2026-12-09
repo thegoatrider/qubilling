@@ -70,7 +70,8 @@ const ROLE_OPTIONS: {
 ];
 
 export const AdminStaffManager: React.FC<AdminStaffManagerProps> = ({ onNotify }) => {
-  const { user, activeOrg, activeRole, rolePermissions } = useAuth();
+  const { user, activeOrg, activeRole, rolePermissions, initializeOrganization } = useAuth();
+  const [initializing, setInitializing] = useState(false);
   const [members, setMembers] = useState<StaffMember[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -125,8 +126,50 @@ export const AdminStaffManager: React.FC<AdminStaffManagerProps> = ({ onNotify }
     });
   }, [members, search, roleFilter]);
 
-  if (!rolePermissions.canManageStaff || !activeOrg) {
+  if (!rolePermissions.canManageStaff) {
     return null;
+  }
+
+  if (!activeOrg) {
+    return (
+      <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-orange-50 text-[#C2410C]">
+              <Users className="h-5 w-5" />
+            </span>
+            <div>
+              <h2 className="text-sm font-bold text-zinc-900">Staff &amp; Roles</h2>
+              <p className="text-xs text-stone-500">
+                Set up your organization above first, then add staff and assign roles here.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={initializing}
+            onClick={async () => {
+              setInitializing(true);
+              setError(null);
+              try {
+                await initializeOrganization();
+                onNotify('Organization initialized');
+              } catch (err) {
+                setError(err instanceof Error ? err.message : 'Unable to initialize organization');
+              } finally {
+                setInitializing(false);
+              }
+            }}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#C2410C] px-3.5 text-xs font-bold text-white shadow-xs transition hover:bg-[#9A3412] disabled:opacity-60"
+          >
+            <UserPlus className="h-3.5 w-3.5" />
+            <span>{initializing ? 'Setting up...' : 'Set Up Organization'}</span>
+          </button>
+        </div>
+        {error && <p className="mt-2.5 text-xs font-medium text-red-700">{error}</p>}
+      </section>
+    );
   }
 
   const openCreateModal = () => {

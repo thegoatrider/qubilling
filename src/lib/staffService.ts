@@ -1,6 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { supabase } from './supabaseClient';
-import type { QubillOrgRole, QubillOutlet } from './qubillApi';
+import type { QubillOrgRole, QubillOrganization, QubillOutlet } from './qubillApi';
 
 export interface StaffMember {
   id: string;
@@ -365,4 +365,152 @@ export async function updateOutlet(
 
   if (error) throw new Error(error.message || 'Failed to update outlet');
   return data as QubillOutlet;
+}
+
+/**
+ * Fallback loader when Qubill bootstrap API is unavailable or returns no orgs:
+ * reads organizations & outlets directly from Supabase for the signed-in user.
+ */
+export async function fetchSupabaseFallbackOrgs(userId: string): Promise<QubillOrganization[]> {
+  if (!supabase || !userId) return [];
+
+  const [{ data: ownedOrgs }, { data: memberRows }] = await Promise.all([
+    supabase
+      .from('organizations')
+      .select('id, owner_id, name, billing_email, phone, gstin, state_code, status, max_outlets, max_devices')
+      .eq('owner_id', userId),
+    supabase
+      .from('organization_members')
+      .select('organization_id, role, is_active')
+      .eq('user_id', userId)
+      .eq('is_active', true),
+  ]);
+
+  const memberOrgIds = (memberRows || [])
+    .map((m) => String(m.organization_id))
+    .filter((id) => !(ownedOrgs || []).some((o) => String(o.id) === id));
+
+  let memberOrgs: Record<string, unknown>[] = [];
+  if (memberOrgIds.length > 0) {
+    const { data } = await supabase
+      .from('organizations')
+      .select('id, owner_id, name, billing_email, phone, gstin, state_code, status, max_outlets, max_devices')
+      .in('id', memberOrgIds);
+    memberOrgs = (data || []) as Record<string, unknown>[];
+  }
+
+  const allOrgs = [...((ownedOrgs || []) as Record<string, unknown>[]), ...memberOrgs];
+  if (allOrgs.length === 0) return [];
+
+  const orgIds = allOrgs.map((o) => String(o.id));
+  const { data: outletRows } = await supabase
+    .from('outlets')
+    .select('id, organization_id, name, code, city, address, phone, gstin, state_code, status, is_primary')
+    .in('organization_id', orgIds)
+    .order('is_primary', { ascending: false });
+
+  return allOrgs.map((org) => {
+    const orgId = String(org.id);
+    const isOwner = String(org.owner_id) === userId;
+    const memberMatch = (memberRows || []).find((m) => String(m.organization_id) === orgId);
+    const role: QubillOrgRole = isOwner
+      ? 'owner'
+      : normalizeRole(memberMatch?.role as string | undefined);
+    const outlets = ((outletRows || []) as QubillOutlet[]).filter(
+      (out) => String(out.organization_id) === orgId
+    );
+    return {
+      id: orgId,
+      owner_id: String(org.owner_id || userId),
+      name: String(org.name || 'My Restaurant'),
+      billing_email: String(org.billing_email || ''),
+      phone: String(org.phone || ''),
+      gstin: String(org.gstin || ''),
+      state_code: String(org.state_code || ''),
+      status: (org.status as QubillOrganization['status']) || 'active',
+      max_outlets: Number(org.max_outlets || 5),
+      max_devices: Number(org.max_devices || 10),
+      role,
+      outlets,
+      subscription: null,
+      license: null,
+    };
+  });
+}
+
+/**
+ * Creates an organization and primary outlet directly in Supabase if an existing
+ * account does not have one yet.
+ */
+export async function ensureOrganizationAndOutlet(
+  userId: string,
+  email: string,
+  restaurantName?: string
+): Promise<QubillOrganization> {
+  if (!supabase) throw new Error('Supabase is not configured');
+
+  const existing = await fetchSupabaseFallbackOrgs(userId);
+  if (existing.length > 0) return existing[0];
+
+  const cleanName = restaurantName?.trim() || 'My Restaurant';
+  const { data: orgData, error: orgError } = await supabase
+    .from('organizations')
+    .insert({
+      owner_id: userId,
+      name: cleanName,
+      billing_email: email,
+      status: 'active',
+      max_outlets: 5,
+      max_devices: 10,
+    })
+    .select()
+    .single();
+
+  if (orgError || !orgData) {
+    throw new Error(orgError?.message || 'Unable to create organization');
+  }
+
+  const orgId = String(orgData.id);
+  const { data: outletData, error: outletError } = await supabase
+    .from('outlets')
+    .insert({
+      organization_id: orgId,
+      name: `${cleanName} - Main`,
+      code: 'OUT-001',
+      status: 'active',
+      is_primary: true,
+    })
+    .select()
+    .single();
+
+  if (outletError) {
+    throw new Error(outletError.message || 'Organization created, but failed to create primary outlet');
+  }
+
+  // Best-effort owner membership row
+  await supabase.from('organization_members').insert({
+    organization_id: orgId,
+    user_id: userId,
+    email: email.toLowerCase(),
+    full_name: cleanName,
+    role: 'owner',
+    is_active: true,
+  });
+
+  return {
+    id: orgId,
+    owner_id: userId,
+    name: cleanName,
+    billing_email: email,
+    phone: '',
+    gstin: '',
+    state_code: '',
+    status: 'active',
+    max_outlets: 5,
+    max_devices: 10,
+    role: 'owner',
+    outlets: outletData ? [outletData as QubillOutlet] : [],
+    subscription: null,
+    license: null,
+  };
 }

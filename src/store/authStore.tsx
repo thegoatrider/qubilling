@@ -18,7 +18,12 @@ import {
   type QubillOutlet,
 } from '../lib/qubillApi';
 import { getRolePermissions, type RolePermissions } from '../lib/roleAccess';
-import { fetchMyMembershipOverride, type MembershipOverride } from '../lib/staffService';
+import {
+  ensureOrganizationAndOutlet,
+  fetchMyMembershipOverride,
+  fetchSupabaseFallbackOrgs,
+  type MembershipOverride,
+} from '../lib/staffService';
 import {
   clearCachedSubscription,
   evaluateSubscriptionAccess,
@@ -107,6 +112,7 @@ export interface AuthContextValue {
   selectOutlet: (orgId: string, outletId: string) => void;
   refreshBootstrap: () => Promise<void>;
   refreshSubscription: () => Promise<void>;
+  initializeOrganization: (restaurantName?: string) => Promise<void>;
   signIn: (email: string, password: string) => Promise<{ error?: string }>;
   sendPasswordReset: (email: string) => Promise<{ error?: string }>;
   signOut: () => Promise<void>;
@@ -132,6 +138,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [verifiedOnlineThisSession, setVerifiedOnlineThisSession] = useState<boolean>(false);
   const [subscriptionTick, setSubscriptionTick] = useState<number>(0);
   const [membershipOverride, setMembershipOverride] = useState<MembershipOverride | null>(null);
+  const [fallbackOrgs, setFallbackOrgs] = useState<QubillOrganization[]>([]);
 
   useEffect(() => {
     if (!supabase) {
@@ -225,6 +232,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setSubscriptionChecking(false);
       setVerifiedOnlineThisSession(false);
       setMembershipOverride(null);
+      setFallbackOrgs([]);
       return;
     }
 
@@ -252,10 +260,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           saveCachedBootstrap(userId, bootRes.value);
           setBootstrap(bootRes.value);
           setBootstrapError(null);
+          if (bootRes.value.organizations.length === 0) {
+            void fetchSupabaseFallbackOrgs(userId).then((orgs) => {
+              if (!cancelled && orgs.length > 0) setFallbackOrgs(orgs);
+            });
+          }
         } else {
           const err = bootRes.reason;
           const msg = err instanceof Error ? err.message : 'Unable to reach Qubill account service';
           setBootstrapError(msg);
+          void fetchSupabaseFallbackOrgs(userId).then((orgs) => {
+            if (!cancelled && orgs.length > 0) setFallbackOrgs(orgs);
+          });
         }
 
         if (subRes.status === 'fulfilled') {
@@ -390,13 +406,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [accessToken]);
 
   const organizations = useMemo(() => {
-    const rawOrgs = bootstrap?.organizations ?? [];
+    const bootOrgs = bootstrap?.organizations ?? [];
+    const rawOrgs = bootOrgs.length > 0 ? bootOrgs : fallbackOrgs;
     if (!membershipOverride?.outlet_id) return rawOrgs;
     return rawOrgs.map((org) => {
       const assigned = org.outlets.filter((o) => o.id === membershipOverride.outlet_id);
       return assigned.length > 0 ? { ...org, outlets: assigned } : org;
     });
-  }, [bootstrap, membershipOverride?.outlet_id]);
+  }, [bootstrap, fallbackOrgs, membershipOverride?.outlet_id]);
+
+  const initializeOrganization = useCallback(
+    async (restaurantName?: string) => {
+      if (!userId) return;
+      const created = await ensureOrganizationAndOutlet(
+        userId,
+        user?.email || '',
+        restaurantName
+      );
+      setFallbackOrgs([created]);
+      await refreshBootstrap();
+    },
+    [userId, user?.email, refreshBootstrap]
+  );
 
   const { org: activeOrg, outlet: activeOutlet } = useMemo(
     () => resolveDefaultSelection(organizations, selectedIds),
@@ -534,6 +565,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         selectOutlet,
         refreshBootstrap,
         refreshSubscription,
+        initializeOrganization,
         signIn,
         sendPasswordReset,
         signOut,

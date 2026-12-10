@@ -505,21 +505,77 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [activeRole, isDemoEngine]
   );
 
+  const effectiveSubscriptionCache = useMemo<CachedSubscriptionState | null>(() => {
+    // If /api/subscription/me returned active/trial for this user, use it directly
+    if (
+      subscriptionCache &&
+      (subscriptionCache.status === 'active' || subscriptionCache.status === 'trial')
+    ) {
+      return subscriptionCache;
+    }
+
+    // For staff members of an organization, inherit the organization's active subscription/license
+    if (!isOrgOwner && activeOrg) {
+      const orgSub = activeOrg.subscription;
+      const orgLic = activeOrg.license;
+      const subStatus = (orgSub?.status || '').toLowerCase();
+      const licStatus = (orgLic?.effective_status || '').toLowerCase();
+
+      if (
+        subStatus === 'active' ||
+        subStatus === 'trial' ||
+        subStatus === 'trialing' ||
+        subStatus === 'complimentary'
+      ) {
+        const normalizedStatus = subStatus === 'trialing' ? 'trial' : 'active';
+        const expiresAt =
+          normalizedStatus === 'trial'
+            ? orgSub?.trial_ends_at || orgSub?.current_period_end || orgLic?.expires_at || null
+            : orgSub?.current_period_end || orgLic?.expires_at || null;
+        return {
+          status: normalizedStatus,
+          plan_name: orgSub?.plan_slug
+            ? orgSub.plan_slug.charAt(0).toUpperCase() + orgSub.plan_slug.slice(1)
+            : subscriptionCache?.plan_name || 'Organization Plan',
+          expires_at: expiresAt,
+          server_time: subscriptionCache?.server_time || new Date().toISOString(),
+          last_verified_at: subscriptionCache?.last_verified_at || new Date().toISOString(),
+          user: subscriptionCache?.user,
+          restaurant: subscriptionCache?.restaurant,
+        };
+      }
+
+      if (orgLic && orgLic.can_bill !== false && (licStatus === 'active' || licStatus === 'grace')) {
+        return {
+          status: orgLic.entitlement_type === 'trial' ? 'trial' : 'active',
+          plan_name: subscriptionCache?.plan_name || 'Organization Plan',
+          expires_at: orgLic.expires_at || null,
+          server_time: subscriptionCache?.server_time || new Date().toISOString(),
+          last_verified_at: subscriptionCache?.last_verified_at || new Date().toISOString(),
+          user: subscriptionCache?.user,
+          restaurant: subscriptionCache?.restaurant,
+        };
+      }
+    }
+
+    return subscriptionCache;
+  }, [subscriptionCache, isOrgOwner, activeOrg]);
+
   const subscriptionAccess = useMemo(
     () =>
-      evaluateSubscriptionAccess(subscriptionCache, {
+      evaluateSubscriptionAccess(effectiveSubscriptionCache, {
         verifiedOnlineThisSession,
       }),
-    [subscriptionCache, verifiedOnlineThisSession, subscriptionTick]
+    [effectiveSubscriptionCache, verifiedOnlineThisSession, subscriptionTick]
   );
 
   const canBill = useMemo(() => {
     if (isDemoEngine) return true;
     if (!subscriptionAccess.allowed) return false;
-    if (subscriptionCache) return true;
+    if (effectiveSubscriptionCache) return true;
     if (!activeOrg?.license) return true;
     return activeOrg.license.can_bill !== false;
-  }, [isDemoEngine, subscriptionAccess.allowed, subscriptionCache, activeOrg]);
+  }, [isDemoEngine, subscriptionAccess.allowed, effectiveSubscriptionCache, activeOrg]);
 
   const signIn = useCallback(async (email: string, password: string) => {
     if (!supabase) {

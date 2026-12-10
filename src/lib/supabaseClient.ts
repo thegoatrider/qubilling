@@ -1,8 +1,17 @@
+import { Capacitor } from '@capacitor/core';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 const rawSupabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim();
 const supabaseKey = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined)?.trim();
 const forceDirect = (import.meta.env.VITE_SUPABASE_DIRECT as string | undefined)?.trim() === 'true';
+
+function isNativeCapacitor(): boolean {
+  try {
+    return Capacitor.isNativePlatform();
+  } catch {
+    return false;
+  }
+}
 
 function resolveSupabaseConfig(rawUrl?: string): {
   url: string | undefined;
@@ -36,7 +45,8 @@ function resolveSupabaseConfig(rawUrl?: string): {
 
     // Route *.supabase.co traffic through the same-origin /api/sb proxy (Vercel rewrite / Vite dev proxy)
     // so users on ISPs that block supabase.co DNS can authenticate and sync without DNS changes.
-    if (!forceDirect && /\.supabase\.co(?:\/|$)/i.test(rawUrl)) {
+    // Skip proxy on native Capacitor (Android/iOS), where origin is https://localhost with no /api/sb rewrite.
+    if (!forceDirect && !isNativeCapacitor() && /\.supabase\.co(?:\/|$)/i.test(rawUrl)) {
       return {
         url: `${window.location.origin}/api/sb`,
         proxied: true,
@@ -62,6 +72,7 @@ export const supabase: SupabaseClient | null =
     ? createClient(resolved.url, supabaseKey, {
         auth: {
           storageKey: resolved.storageKey,
+          storage: typeof window !== 'undefined' ? window.localStorage : undefined,
           persistSession: true,
           autoRefreshToken: true,
           detectSessionInUrl: true,

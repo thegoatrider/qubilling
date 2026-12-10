@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
 import {
@@ -139,6 +139,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [subscriptionTick, setSubscriptionTick] = useState<number>(0);
   const [membershipOverride, setMembershipOverride] = useState<MembershipOverride | null>(null);
   const [fallbackOrgs, setFallbackOrgs] = useState<QubillOrganization[]>([]);
+  const manualSignOutRef = useRef<boolean>(false);
+  const accessTokenRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!supabase) {
@@ -159,8 +161,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (mounted) setLoading(false);
       });
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const { data: listener } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!mounted) return;
+      // Never log the user out on transient offline refresh failures or non-manual null states
+      if (!nextSession && event !== 'SIGNED_OUT') {
+        return;
+      }
+      if (event === 'SIGNED_OUT' && !manualSignOutRef.current) {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          return;
+        }
+      }
+      if (event === 'SIGNED_OUT') {
+        manualSignOutRef.current = false;
+      }
       setSession(nextSession ?? null);
       setUser(nextSession?.user ?? null);
       setLoading(false);
@@ -174,6 +188,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const userId = user?.id ?? null;
   const accessToken = session?.access_token ?? null;
+  accessTokenRef.current = accessToken;
 
   const refreshBootstrap = useCallback(async () => {
     if (!userId || !accessToken) return;
@@ -222,17 +237,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Hydrate cached bootstrap & subscription immediately and refresh live on launch/login
   useEffect(() => {
-    if (!userId || !accessToken) {
-      setBootstrap(null);
-      setBootstrapError(null);
-      setBootstrapLoading(false);
-      setProfilePlatformAdmin(false);
-      setSelectedIds(null);
-      setSubscriptionCache(null);
-      setSubscriptionChecking(false);
-      setVerifiedOnlineThisSession(false);
-      setMembershipOverride(null);
-      setFallbackOrgs([]);
+    const token = accessTokenRef.current;
+    if (!userId || !token) {
+      if (!userId) {
+        setBootstrap(null);
+        setBootstrapError(null);
+        setBootstrapLoading(false);
+        setProfilePlatformAdmin(false);
+        setSelectedIds(null);
+        setSubscriptionCache(null);
+        setSubscriptionChecking(false);
+        setVerifiedOnlineThisSession(false);
+        setMembershipOverride(null);
+        setFallbackOrgs([]);
+      }
       return;
     }
 
@@ -251,8 +269,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setSubscriptionChecking(true);
 
     void Promise.allSettled([
-      fetchQubillBootstrap(accessToken),
-      fetchSubscriptionMe(userId, accessToken),
+      fetchQubillBootstrap(token),
+      fetchSubscriptionMe(userId, token),
     ])
       .then(([bootRes, subRes]) => {
         if (cancelled) return;
@@ -308,14 +326,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => {
       cancelled = true;
     };
-  }, [userId, accessToken]);
+  }, [userId]);
 
   // Re-verify subscription & refresh profile on resume from background, online restore, and every 30 minutes
   useEffect(() => {
-    if (!userId || !accessToken) return;
+    if (!userId) return;
 
     const handleResumeOrOnline = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (supabase) {
+        void supabase.auth.startAutoRefresh();
+      }
       void refreshSubscription();
     };
 
@@ -532,6 +553,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const signOut = useCallback(async () => {
+    manualSignOutRef.current = true;
     if (userId) {
       clearCachedBootstrap(userId);
       clearCachedSubscription(userId);

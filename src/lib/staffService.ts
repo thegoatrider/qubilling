@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import { createClient } from '@supabase/supabase-js';
 import { supabase } from './supabaseClient';
 import type { QubillOrgRole, QubillOrganization, QubillOutlet } from './qubillApi';
@@ -80,8 +81,15 @@ async function createStaffAuthAccount(
     return { warning: 'Supabase auth config missing; staff member saved without login password.' };
   }
 
+  let isNative = false;
+  try {
+    isNative = Capacitor.isNativePlatform();
+  } catch {
+    isNative = false;
+  }
+
   const resolvedUrl =
-    typeof window !== 'undefined' && /\.supabase\.co(?:\/|$)/i.test(rawUrl)
+    !isNative && typeof window !== 'undefined' && /\.supabase\.co(?:\/|$)/i.test(rawUrl)
       ? `${window.location.origin}/api/sb`
       : rawUrl.replace(/\/+$/, '');
 

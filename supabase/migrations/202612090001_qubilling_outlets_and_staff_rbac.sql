@@ -212,11 +212,14 @@ BEGIN
     RAISE EXCEPTION 'Email is required for new staff members';
   END IF;
 
-  -- Upsert by (organization_id, lower(email))
+  -- Upsert by (organization_id, lower(email)) or (organization_id, user_id)
   SELECT * INTO v_result
   FROM public.organization_members
   WHERE organization_id = p_organization_id
-    AND lower(email) = v_clean_email
+    AND (
+      lower(email) = v_clean_email
+      OR (v_matched_user_id IS NOT NULL AND user_id = v_matched_user_id)
+    )
   LIMIT 1;
 
   IF v_result.id IS NOT NULL THEN

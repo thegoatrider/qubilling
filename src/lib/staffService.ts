@@ -51,6 +51,12 @@ function isRpcMissingError(error: { code?: string; message?: string } | null): b
   );
 }
 
+function isNetworkFetchError(error: { message?: string } | null): boolean {
+  if (!error) return false;
+  const msg = (error.message || '').toLowerCase();
+  return msg.includes('failed to fetch') || msg.includes('networkerror') || msg.includes('load failed');
+}
+
 function normalizeRole(role?: string | null): QubillOrgRole {
   const r = (role || 'staff').toLowerCase();
   if (
@@ -194,8 +200,7 @@ export async function upsertStaffMember(
   const realMemberId =
     input.memberId && !input.memberId.includes('::') ? input.memberId : null;
 
-  // Prefer SECURITY DEFINER RPC when available
-  const { data: rpcData, error: rpcError } = await supabase.rpc('qubilling_upsert_staff_member', {
+  const rpcParams = {
     p_organization_id: input.organizationId,
     p_member_id: realMemberId,
     p_email: cleanEmail,
@@ -204,7 +209,19 @@ export async function upsertStaffMember(
     p_role: input.role,
     p_outlet_id: input.outletId || null,
     p_is_active: input.isActive ?? true,
-  });
+  };
+
+  // Prefer SECURITY DEFINER RPC when available (retry once on transient network error)
+  let { data: rpcData, error: rpcError } = await supabase.rpc(
+    'qubilling_upsert_staff_member',
+    rpcParams
+  );
+  if (rpcError && isNetworkFetchError(rpcError)) {
+    await new Promise((r) => setTimeout(r, 350));
+    const retry = await supabase.rpc('qubilling_upsert_staff_member', rpcParams);
+    rpcData = retry.data;
+    rpcError = retry.error;
+  }
 
   if (!rpcError && rpcData) {
     return {
@@ -214,6 +231,9 @@ export async function upsertStaffMember(
   }
 
   if (rpcError && !isRpcMissingError(rpcError)) {
+    if (isNetworkFetchError(rpcError)) {
+      throw new Error('Network error saving staff member. Check your internet connection and try again.');
+    }
     throw new Error(rpcError.message || 'Failed to save staff member');
   }
 

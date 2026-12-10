@@ -181,6 +181,16 @@ BEGIN
   END IF;
 
   IF v_clean_email IS NOT NULL THEN
+    -- Auto-confirm staff accounts created in-app by an Owner/Admin so they can sign in immediately
+    BEGIN
+      UPDATE auth.users
+      SET email_confirmed_at = COALESCE(email_confirmed_at, now())
+      WHERE lower(email) = v_clean_email
+        AND email_confirmed_at IS NULL;
+    EXCEPTION
+      WHEN others THEN NULL;
+    END;
+
     SELECT u.id INTO v_matched_user_id
     FROM auth.users u
     WHERE lower(u.email) = v_clean_email
@@ -289,6 +299,18 @@ BEGIN
     AND lower(email) = v_email;
 END;
 $$;
+
+-- 6. One-time backfill: confirm any existing staff logins already added to organization_members
+DO $$
+BEGIN
+  UPDATE auth.users u
+  SET email_confirmed_at = COALESCE(u.email_confirmed_at, now())
+  FROM public.organization_members m
+  WHERE lower(u.email) = lower(m.email)
+    AND u.email_confirmed_at IS NULL;
+EXCEPTION
+  WHEN others THEN NULL;
+END $$;
 
 COMMIT;
 

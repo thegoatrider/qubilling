@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { usePosStore } from '../store/posStore';
 import { useAuth } from '../store/authStore';
+import { PrinterSetupModal } from './PrinterSetupModal';
 
 export const AppHeader: React.FC = () => {
   const {
@@ -49,6 +50,7 @@ export const AppHeader: React.FC = () => {
   const [editingName, setEditingName] = useState(false);
   const [draftName, setDraftName] = useState(state.restaurant.name);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [showPrinterSetup, setShowPrinterSetup] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -354,57 +356,37 @@ export const AppHeader: React.FC = () => {
               ))}
             </select>
           )}
-          {(hardwarePrinter.connected || hardwarePrinter.transport !== null || hardwarePrinter.savedPrinter !== null) &&
-            (rolePermissions.canAccessAdmin ? (
-              <Link
-                to="/admin"
-                title={
-                  hardwarePrinter.connected
-                    ? `1-click silent printing active: ${hardwarePrinter.deviceName}`
-                    : `Bluetooth printer reconnecting: ${hardwarePrinter.deviceName || 'Printer'}`
-                }
-                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-bold transition ${
-                  hardwarePrinter.connected
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                    : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
-                }`}
-              >
-                <Printer className="h-3.5 w-3.5" />
-                <span className="hidden md:inline">
-                  {!hardwarePrinter.connected
-                    ? 'Reconnecting...'
-                    : hardwarePrinter.transport === 'bluetooth'
-                    ? 'Bluetooth Ready'
-                    : hardwarePrinter.transport === 'usb'
-                    ? 'USB Ready'
-                    : 'Printer Ready'}
-                </span>
-              </Link>
-            ) : (
-              <span
-                title={
-                  hardwarePrinter.connected
-                    ? `1-click silent printing active: ${hardwarePrinter.deviceName}`
-                    : `Bluetooth printer reconnecting: ${hardwarePrinter.deviceName || 'Printer'}`
-                }
-                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-bold ${
-                  hardwarePrinter.connected
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                    : 'border-amber-200 bg-amber-50 text-amber-800'
-                }`}
-              >
-                <Printer className="h-3.5 w-3.5" />
-                <span className="hidden md:inline">
-                  {!hardwarePrinter.connected
-                    ? 'Reconnecting...'
-                    : hardwarePrinter.transport === 'bluetooth'
-                    ? 'Bluetooth Ready'
-                    : hardwarePrinter.transport === 'usb'
-                    ? 'USB Ready'
-                    : 'Printer Ready'}
-                </span>
-              </span>
-            ))}
+          <button
+            type="button"
+            onClick={() => setShowPrinterSetup(true)}
+            title={
+              hardwarePrinter.connected
+                ? `1-click silent printing active: ${hardwarePrinter.deviceName} (tap to configure)`
+                : hardwarePrinter.savedPrinter
+                ? `Printer reconnecting: ${hardwarePrinter.deviceName || hardwarePrinter.savedPrinter.deviceName} (tap to configure)`
+                : 'Connect USB or Bluetooth thermal printer'
+            }
+            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-bold transition ${
+              hardwarePrinter.connected
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                : hardwarePrinter.transport !== null || hardwarePrinter.savedPrinter !== null
+                ? 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                : 'border-stone-200 bg-white text-stone-700 hover:border-stone-300 hover:bg-stone-50'
+            }`}
+          >
+            <Printer className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">
+              {hardwarePrinter.connected
+                ? hardwarePrinter.transport === 'bluetooth'
+                  ? 'Bluetooth Ready'
+                  : hardwarePrinter.transport === 'usb'
+                  ? 'USB Ready'
+                  : 'Printer Ready'
+                : hardwarePrinter.transport !== null || hardwarePrinter.savedPrinter !== null
+                ? 'Reconnecting...'
+                : 'Printer'}
+            </span>
+          </button>
           {!isDemoEngine && rolePermissions.canManageSubscription && subscriptionCache && (
             <span
               title={`Plan: ${subscriptionCache.plan_name || subscriptionCache.status}${
@@ -456,6 +438,9 @@ export const AppHeader: React.FC = () => {
           </button>
         </div>
       </div>
+      {showPrinterSetup && (
+        <PrinterSetupModal onClose={() => setShowPrinterSetup(false)} />
+      )}
     </header>
   );
 };

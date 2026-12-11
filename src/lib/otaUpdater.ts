@@ -1,8 +1,16 @@
-import { Capacitor } from '@capacitor/core';
-import { LiveUpdate } from '@capawesome/capacitor-live-update';
+import { Capacitor, registerPlugin } from '@capacitor/core';
+
+interface OtaUpdatePluginInterface {
+  getCurrentBundle(): Promise<{ bundleId: string | null }>;
+  downloadAndSetBundle(options: { url: string; bundleId: string }): Promise<{ bundleId: string }>;
+  reload(): Promise<void>;
+  ready(): Promise<void>;
+}
+
+const OtaUpdate = registerPlugin<OtaUpdatePluginInterface>('OtaUpdate');
 
 const OTA_MANIFEST_URL = 'https://qubilling.vercel.app/ota/manifest.json';
-const CHECK_COOLDOWN_MS = 2 * 60 * 1000; // avoid hammering on rapid focus switches
+const CHECK_COOLDOWN_MS = 2 * 60 * 1000;
 
 interface OtaManifest {
   version: string;
@@ -15,9 +23,9 @@ let checkInFlight = false;
 export async function markOtaBundleReady(): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
   try {
-    await LiveUpdate.ready();
+    await OtaUpdate.ready();
   } catch {
-    // Ignore on non-native or if plugin not ready
+    // Ignore on non-native
   }
 }
 
@@ -46,17 +54,16 @@ export async function checkForOtaUpdate(
     const manifest = (await res.json()) as Partial<OtaManifest>;
     if (!manifest.version || !manifest.url) return false;
 
-    const { bundleId } = await LiveUpdate.getCurrentBundle();
+    const { bundleId } = await OtaUpdate.getCurrentBundle();
     const currentVersion = bundleId || __QUBILLING_OTA_VERSION__;
     if (manifest.version === currentVersion) {
       return false;
     }
 
-    await LiveUpdate.downloadBundle({
+    await OtaUpdate.downloadAndSetBundle({
       url: manifest.url,
       bundleId: manifest.version,
     });
-    await LiveUpdate.setNextBundle({ bundleId: manifest.version });
     onUpdateReady?.(manifest.version);
     return true;
   } catch {
@@ -69,5 +76,5 @@ export async function checkForOtaUpdate(
 
 export async function applyOtaUpdateNow(): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
-  await LiveUpdate.reload();
+  await OtaUpdate.reload();
 }

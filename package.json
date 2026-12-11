@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && vite build && node scripts/build-ota.mjs",
     "preview": "vite preview",
     "check:tax": "node --experimental-strip-types scripts/check-tax.ts"
   },
@@ -13,6 +13,7 @@
     "@capacitor-community/bluetooth-le": "^8.4.0",
     "@capacitor/android": "^9.1.1",
     "@capacitor/core": "^9.1.1",
+    "@capawesome/capacitor-live-update": "^8.10.0",
     "@supabase/supabase-js": "^2.120.0",
     "@types/qrcode": "^1.5.6",
     "lucide-react": "^0.511.0",

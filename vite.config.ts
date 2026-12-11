@@ -1,7 +1,12 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
+
+const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
+const OTA_VERSION = `${pkg.version}-${Date.now()}`;
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
@@ -19,6 +24,9 @@ export default defineConfig(({ mode }) => {
   };
 
   return {
+    define: {
+      __QUBILLING_OTA_VERSION__: JSON.stringify(OTA_VERSION),
+    },
     server: {
       proxy: supabaseProxy,
     },
@@ -28,6 +36,15 @@ export default defineConfig(({ mode }) => {
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'qubilling-ota-version-file',
+        closeBundle() {
+          const distDir = path.resolve(process.cwd(), 'dist');
+          if (fs.existsSync(distDir)) {
+            fs.writeFileSync(path.join(distDir, 'ota-version.txt'), OTA_VERSION);
+          }
+        },
+      },
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: ['favicon.svg', 'icons/icon-192.png', 'icons/icon-512.png'],
@@ -58,8 +75,9 @@ export default defineConfig(({ mode }) => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+          globIgnores: ['ota/**'],
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/ota\//],
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           skipWaiting: true,

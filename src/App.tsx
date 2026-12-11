@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { AlertTriangle, ExternalLink, LogOut, ShieldAlert, X } from 'lucide-react';
+import { AlertTriangle, Download, ExternalLink, LogOut, ShieldAlert, X } from 'lucide-react';
 import { AuthProvider, useAuth } from './store/authStore';
 import { PosStoreProvider } from './store/posStore';
 import { QUBILL_BILLING_URL } from './lib/qubillApi';
@@ -14,6 +14,7 @@ import { ReportsPage } from './pages/ReportsPage';
 import { AdminPage } from './pages/AdminPage';
 import { LoginPage } from './pages/LoginPage';
 import { installGlobalClickHaptics } from './lib/haptics';
+import { applyOtaUpdateNow, checkForOtaUpdate, markOtaBundleReady } from './lib/otaUpdater';
 
 const ProtectedStaffApp: React.FC = () => {
   const {
@@ -281,13 +282,65 @@ const AppShell: React.FC = () => {
 };
 
 export function App() {
+  const [otaUpdateVersion, setOtaUpdateVersion] = useState<string | null>(null);
+
   useEffect(() => {
     return installGlobalClickHaptics();
+  }, []);
+
+  useEffect(() => {
+    void markOtaBundleReady();
+    const runCheck = () => {
+      void checkForOtaUpdate((version) => setOtaUpdateVersion(version));
+    };
+    runCheck();
+
+    const handleResume = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      runCheck();
+    };
+
+    document.addEventListener('visibilitychange', handleResume);
+    document.addEventListener('resume', handleResume);
+    window.addEventListener('online', handleResume);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleResume);
+      document.removeEventListener('resume', handleResume);
+      window.removeEventListener('online', handleResume);
+    };
   }, []);
 
   return (
     <AuthProvider>
       <BrowserRouter>
+        {otaUpdateVersion && (
+          <div className="sticky top-0 z-50 border-b border-emerald-200 bg-emerald-600 px-4 py-2 text-xs font-semibold text-white">
+            <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Download className="h-4 w-4 shrink-0" />
+                <span>A new QUBilling update is ready.</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void applyOtaUpdateNow()}
+                  className="rounded-lg bg-white px-3 py-1 text-xs font-bold text-emerald-700 shadow-2xs transition hover:bg-emerald-50"
+                >
+                  Restart Now
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOtaUpdateVersion(null)}
+                  aria-label="Dismiss update banner"
+                  className="rounded-md p-1 text-emerald-100 hover:bg-emerald-700"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         <AppShell />
       </BrowserRouter>
     </AuthProvider>

@@ -42,6 +42,7 @@ export interface MultiPrinterSnapshot {
   supportedSerial: boolean;
   anyConnected: boolean;
   anySaved: boolean;
+  lastError: string | null;
 }
 
 export interface MultiPrintResult {
@@ -110,6 +111,7 @@ class MultiPrinterManager {
   private managers = new Map<string, DirectThermalPrinterManager>();
   private states = new Map<string, DirectPrinterState>();
   private listeners = new Set<MultiListener>();
+  private lastConnectError: string | null = null;
 
   constructor() {
     const stored = loadStoredProfiles();
@@ -178,6 +180,7 @@ class MultiPrinterManager {
       supportedSerial: baseState.supportedSerial,
       anyConnected: views.some((v) => v.connected),
       anySaved: views.length > 0,
+      lastError: this.lastConnectError || views.find((v) => v.lastError)?.lastError || null,
     };
   }
 
@@ -210,12 +213,17 @@ class MultiPrinterManager {
   private async connectWithTempManager(
     connector: (mgr: DirectThermalPrinterManager) => Promise<boolean>
   ): Promise<PrinterProfileView | null> {
+    this.lastConnectError = null;
     const tempId = `p_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const tempMgr = new DirectThermalPrinterManager(tempId);
+    const tempMgr = new DirectThermalPrinterManager(tempId, { skipAutoReconnect: true });
     const ok = await connector(tempMgr);
     const st = tempMgr.getState();
 
     if (!ok || !st.savedPrinter) {
+      if (st.lastError) {
+        this.lastConnectError = st.lastError;
+      }
+      this.emit();
       return null;
     }
 
@@ -283,6 +291,10 @@ class MultiPrinterManager {
     return this.connectWithTempManager((mgr) => mgr.connectPrinterCandidate(candidate));
   }
 
+  public async connectSerial(baudRate = 9600): Promise<PrinterProfileView | null> {
+    return this.connectWithTempManager((mgr) => mgr.connectSerial(baudRate));
+  }
+
   public setProfileCounters(profileId: string, counters: PrinterCounter[]): void {
     this.profiles = this.profiles.map((p) =>
       p.id === profileId ? { ...p, counters: Array.from(new Set(counters)) } : p
@@ -323,6 +335,7 @@ class MultiPrinterManager {
     this.managers.delete(profileId);
     this.states.delete(profileId);
     this.profiles = this.profiles.filter((p) => p.id !== profileId);
+    this.lastConnectError = null;
     saveStoredProfiles(this.profiles);
     this.emit();
   }

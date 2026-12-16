@@ -428,6 +428,7 @@ function getSerial(): WebSerialNavigator | null {
 
 export class DirectThermalPrinterManager {
   private readonly storageId?: string;
+  private readonly skipAutoReconnect: boolean;
   private usbDevice: WebUsbDevice | null = null;
   private usbInterfaceNumber = 0;
   private usbOutEndpoint = 1;
@@ -453,8 +454,9 @@ export class DirectThermalPrinterManager {
 
   private state: DirectPrinterState;
 
-  constructor(storageId?: string) {
+  constructor(storageId?: string, options?: { skipAutoReconnect?: boolean }) {
     this.storageId = storageId;
+    this.skipAutoReconnect = Boolean(options?.skipAutoReconnect);
     const saved = loadSavedPrinterMeta(storageId);
     this.state = {
       supportedUsb: Boolean(getUsb()),
@@ -514,7 +516,9 @@ export class DirectThermalPrinterManager {
     }
 
     // Attempt silent auto-reconnect to any previously authorized USB/Serial/BLE printer on page load
-    void this.tryAutoReconnect();
+    if (!this.skipAutoReconnect && (!this.storageId || saved !== null)) {
+      void this.tryAutoReconnect();
+    }
   }
 
   private emit() {
@@ -1009,6 +1013,7 @@ export class DirectThermalPrinterManager {
 
     this.serialBaudRate = baudRate;
     const savedMeta = loadSavedPrinterMeta(this.storageId);
+    if (this.storageId && !savedMeta) return false;
 
     this.autoReconnectPromise = (async () => {
       const order: Array<Exclude<DirectTransport, null>> = [

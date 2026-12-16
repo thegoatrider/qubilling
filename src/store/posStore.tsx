@@ -283,6 +283,23 @@ export function isTableOccupied(orders: OrderRecord[], tableNumber: number): boo
 
 const PosStoreContext = createContext<PosStoreContextValue | null>(null);
 
+function snapshotToHardwareState(snap: MultiPrinterSnapshot): DirectPrinterState {
+  const connectedNames = snap.profiles.filter((p) => p.connected).map((p) => p.name);
+  const primary =
+    snap.profiles.find((p) => p.counters.includes('pos')) || snap.profiles[0] || null;
+  return {
+    supportedUsb: snap.supportedUsb,
+    supportedBluetooth: snap.supportedBluetooth,
+    supportedSerial: snap.supportedSerial,
+    connected: snap.anyConnected,
+    transport: primary?.transport ?? null,
+    deviceName:
+      connectedNames.length > 0 ? connectedNames.join(' + ') : primary?.name ?? null,
+    savedPrinter: primary?.meta ?? null,
+    lastError: snap.lastError,
+  };
+}
+
 export const PosStoreProvider: React.FC<{
   ownerId: string;
   organizationId?: string | null;
@@ -319,11 +336,11 @@ export const PosStoreProvider: React.FC<{
       : 'connecting'
   );
   const [cloudError, setCloudError] = useState<string | null>(null);
-  const [hardwarePrinter, setHardwarePrinter] = useState<DirectPrinterState>(() =>
-    directPrinter.getState()
-  );
   const [multiPrinterState, setMultiPrinterState] = useState<MultiPrinterSnapshot>(() =>
     multiPrinter.getSnapshot()
+  );
+  const [hardwarePrinter, setHardwarePrinter] = useState<DirectPrinterState>(() =>
+    snapshotToHardwareState(multiPrinter.getSnapshot())
   );
   const channelRef = useRef<BroadcastChannel | null>(null);
   const tabIdRef = useRef<string>(`tab_${Math.random().toString(36).slice(2, 9)}`);
@@ -500,32 +517,11 @@ export const PosStoreProvider: React.FC<{
   }, [scope, workspaceKey, defaultProfile, isDemoEngine]);
 
   useEffect(() => {
-    const unsubDirect = directPrinter.subscribe(setHardwarePrinter);
     const unsubMulti = multiPrinter.subscribe((snap) => {
       setMultiPrinterState(snap);
-      const connectedNames = snap.profiles
-        .filter((p) => p.connected)
-        .map((p) => p.name);
-      const primary =
-        snap.profiles.find((p) => p.counters.includes('pos')) || snap.profiles[0] || null;
-      setHardwarePrinter((prev) => ({
-        ...prev,
-        supportedUsb: snap.supportedUsb,
-        supportedBluetooth: snap.supportedBluetooth,
-        supportedSerial: snap.supportedSerial,
-        connected: snap.anyConnected,
-        transport: primary?.transport ?? prev.transport,
-        deviceName:
-          connectedNames.length > 0
-            ? connectedNames.join(' + ')
-            : primary?.name ?? prev.deviceName,
-        savedPrinter: primary?.meta ?? prev.savedPrinter,
-        lastError:
-          snap.profiles.find((p) => p.lastError)?.lastError ?? null,
-      }));
+      setHardwarePrinter(snapshotToHardwareState(snap));
     });
     return () => {
-      unsubDirect();
       unsubMulti();
     };
   }, []);
@@ -536,7 +532,7 @@ export const PosStoreProvider: React.FC<{
     []
   );
   const connectSerialPrinter = useCallback(
-    () => directPrinter.connectSerial(state.printer.serialBaudRate),
+    async () => Boolean(await multiPrinter.connectSerial(state.printer.serialBaudRate)),
     [state.printer.serialBaudRate]
   );
   const disconnectHardwarePrinter = useCallback(async () => {

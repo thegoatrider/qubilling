@@ -254,6 +254,7 @@ export const ThermalPrintModal: React.FC<ThermalPrintModalProps> = ({
 
       {showNativePicker && currentJob && (
         <NativeBluetoothPickerModal
+          useMultiPrinter
           onClose={() => setShowNativePicker(false)}
           onConnected={async () => {
             setShowNativePicker(false);
@@ -315,7 +316,10 @@ export const NativeBluetoothPickerModal: React.FC<{
     if (ok) {
       await onConnected();
     } else {
-      setError(directPrinter.getState().lastError || `Could not connect to ${device.name}.`);
+      const errMsg = useMultiPrinter
+        ? multiPrinter.getSnapshot().lastError
+        : directPrinter.getState().lastError;
+      setError(errMsg || `Could not connect to ${device.name}.`);
     }
   };
 

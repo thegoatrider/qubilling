@@ -22,6 +22,7 @@ import {
 import type { StructuredPrintJobData } from '../lib/escpos';
 import { isSupabaseConfigured } from '../lib/supabaseClient';
 import {
+  deleteOrderFromSupabase,
   fetchFullStateFromSupabase,
   pushFullStateToSupabase,
   subscribeToSupabaseChanges,
@@ -229,6 +230,7 @@ export interface PosStoreContextValue {
     order: OrderRecord;
   };
   voidOpenBill: (orderId: string) => void;
+  deletePaidOrder: (orderId: string) => void;
   createGuestOrder: (params: {
     tableNumber: number;
     items: LineItemInput[];
@@ -1345,6 +1347,27 @@ export const PosStoreProvider: React.FC<{
     [commit, runCloudWrite, scope]
   );
 
+  const deletePaidOrder = useCallback(
+    (orderId: string) => {
+      const removed = commit((prev) => {
+        const exists = prev.orders.some((o) => o.id === orderId);
+        if (!exists) return { next: prev, result: false };
+        return {
+          next: {
+            ...prev,
+            orders: prev.orders.filter((o) => o.id !== orderId),
+            kots: prev.kots.filter((k) => k.orderId !== orderId),
+          },
+          result: true,
+        };
+      });
+      if (removed) {
+        runCloudWrite(() => deleteOrderFromSupabase(scope, orderId));
+      }
+    },
+    [commit, runCloudWrite, scope]
+  );
+
   const createGuestOrder = useCallback(
     (params: {
       tableNumber: number;
@@ -1688,6 +1711,7 @@ export const PosStoreProvider: React.FC<{
         saveOpenBill,
         completePosOrder,
         voidOpenBill,
+        deletePaidOrder,
         createGuestOrder,
         markGuestOrderPaid,
         cancelPendingOrder,

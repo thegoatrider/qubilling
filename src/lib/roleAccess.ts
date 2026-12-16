@@ -18,6 +18,7 @@ export interface RolePermissions {
   canSettlePayments: boolean;
   canApplyDiscounts: boolean;
   canVoidBills: boolean;
+  canManageReportBills: boolean;
 }
 
 const ROLE_PERMISSIONS_MAP: Record<QubillOrgRole, RolePermissions> = {
@@ -39,6 +40,7 @@ const ROLE_PERMISSIONS_MAP: Record<QubillOrgRole, RolePermissions> = {
     canSettlePayments: true,
     canApplyDiscounts: true,
     canVoidBills: true,
+    canManageReportBills: true,
   },
   admin: {
     role: 'admin',
@@ -58,6 +60,7 @@ const ROLE_PERMISSIONS_MAP: Record<QubillOrgRole, RolePermissions> = {
     canSettlePayments: true,
     canApplyDiscounts: true,
     canVoidBills: true,
+    canManageReportBills: true,
   },
   manager: {
     role: 'manager',
@@ -77,6 +80,7 @@ const ROLE_PERMISSIONS_MAP: Record<QubillOrgRole, RolePermissions> = {
     canSettlePayments: true,
     canApplyDiscounts: true,
     canVoidBills: true,
+    canManageReportBills: false,
   },
   cashier: {
     role: 'cashier',
@@ -96,6 +100,7 @@ const ROLE_PERMISSIONS_MAP: Record<QubillOrgRole, RolePermissions> = {
     canSettlePayments: true,
     canApplyDiscounts: true,
     canVoidBills: false,
+    canManageReportBills: false,
   },
   kitchen: {
     role: 'kitchen',
@@ -115,6 +120,7 @@ const ROLE_PERMISSIONS_MAP: Record<QubillOrgRole, RolePermissions> = {
     canSettlePayments: false,
     canApplyDiscounts: false,
     canVoidBills: false,
+    canManageReportBills: false,
   },
   staff: {
     role: 'staff',
@@ -134,6 +140,7 @@ const ROLE_PERMISSIONS_MAP: Record<QubillOrgRole, RolePermissions> = {
     canSettlePayments: false,
     canApplyDiscounts: false,
     canVoidBills: false,
+    canManageReportBills: false,
   },
 };
 

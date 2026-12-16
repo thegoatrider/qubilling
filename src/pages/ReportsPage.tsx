@@ -12,10 +12,12 @@ import {
   Receipt,
   RefreshCw,
   Smartphone,
+  Trash2,
   TrendingUp,
   UtensilsCrossed,
   Wallet,
 } from 'lucide-react';
+import { useAuth } from '../store/authStore';
 import { usePosStore } from '../store/posStore';
 import { formatPaiseInr } from '../lib/pricing-tax-engine';
 import { formatDateTimeDDMMYYYY } from '../lib/dateTimeFormat';
@@ -37,8 +39,10 @@ const PERIOD_TABS: Array<{ id: ReportPeriod; label: string }> = [
 ];
 
 export const ReportsPage: React.FC = () => {
-  const { state, incrementKotReprint } = usePosStore();
+  const { rolePermissions } = useAuth();
+  const { state, incrementKotReprint, deletePaidOrder } = usePosStore();
   const [selectedOrder, setSelectedOrder] = useState<OrderRecord | null>(null);
+  const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(null);
 
   // Active report period + offset (0 = current, -1 = previous, etc.)
   const [period, setPeriod] = useState<ReportPeriod>('weekly');
@@ -828,7 +832,9 @@ export const ReportsPage: React.FC = () => {
                   <th className="pb-2.5">Mode</th>
                   <th className="pb-2.5 text-right">GST</th>
                   <th className="pb-2.5 text-right">Total</th>
-                  <th className="pb-2.5 text-right">Receipt</th>
+                  {rolePermissions.canManageReportBills && (
+                    <th className="pb-2.5 text-right">Actions</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-stone-100">
@@ -866,16 +872,45 @@ export const ReportsPage: React.FC = () => {
                     <td className="py-3 pr-3 text-right font-bold text-zinc-900 tabular-nums">
                       {formatPaiseInr(order.totalGrossPaise)}
                     </td>
-                    <td className="py-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedOrder(order)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-zinc-700 transition hover:border-[#C2410C] hover:text-[#C2410C]"
-                      >
-                        <UtensilsCrossed className="h-3.5 w-3.5" />
-                        58mm
-                      </button>
-                    </td>
+                    {rolePermissions.canManageReportBills && (
+                      <td className="py-3 text-right">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedOrder(order)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-zinc-700 transition hover:border-[#C2410C] hover:text-[#C2410C]"
+                            title="Reprint bill"
+                          >
+                            <UtensilsCrossed className="h-3.5 w-3.5" />
+                            Reprint
+                          </button>
+                          {confirmDeleteOrderId === order.id ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                deletePaidOrder(order.id);
+                                setConfirmDeleteOrderId(null);
+                              }}
+                              onBlur={() => setConfirmDeleteOrderId(null)}
+                              className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1.5 text-xs font-bold text-white transition hover:bg-red-700"
+                            >
+                              Confirm?
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteOrderId(order.id)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2 py-1.5 text-xs font-semibold text-red-600 transition hover:bg-red-50"
+                              title="Delete bill"
+                              aria-label={`Delete ${order.invoiceNumber || order.orderNumber}`}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Delete
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -884,7 +919,7 @@ export const ReportsPage: React.FC = () => {
         )}
       </section>
 
-      {selectedOrder && (
+      {rolePermissions.canManageReportBills && selectedOrder && (
         <ThermalPrintModal
           restaurant={state.restaurant}
           order={selectedOrder}

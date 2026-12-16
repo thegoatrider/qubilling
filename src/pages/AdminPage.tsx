@@ -1,9 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import {
-  AlertCircle,
   AlertTriangle,
-  Bluetooth,
   Building2,
   Check,
   CreditCard,
@@ -14,16 +12,11 @@ import {
   RotateCcw,
   Settings,
   Sparkles,
-  Unplug,
-  Usb,
 } from 'lucide-react';
 import { useAuth } from '../store/authStore';
 import { usePosStore } from '../store/posStore';
 import { calculateOrderBill, formatPaiseInr } from '../lib/pricing-tax-engine';
-import { buildTestSlipPrintJob } from '../lib/printJobBuilders';
-import { NativeBluetoothPickerModal, ThermalPrintModal } from '../components/ThermalPrintModal';
-import { PrinterSetupModal } from '../components/PrinterSetupModal';
-import { directPrinter } from '../lib/directPrinter';
+import { PrinterManagerPanel } from '../components/PrinterManagerPanel';
 import { WHATSAPP_RENEW_URL } from '../lib/subscriptionService';
 import { AdminMenuManager } from '../components/AdminMenuManager';
 import { AdminInventoryManager } from '../components/AdminInventoryManager';
@@ -48,14 +41,9 @@ export const AdminPage: React.FC = () => {
   } = useAuth();
   const {
     state,
-    hardwarePrinter,
-    connectUsbPrinter,
-    connectBluetoothPrinter,
-    disconnectHardwarePrinter,
-    printJobsSilently,
+    multiPrinterState,
     updateRestaurantProfile,
     updatePricingSettings,
-    updatePrinterSettings,
     resetDemoData,
     demoResetting,
   } = usePosStore();
@@ -65,11 +53,6 @@ export const AdminPage: React.FC = () => {
   const [address, setAddress] = useState(state.restaurant.address);
   const [gstin, setGstin] = useState(state.restaurant.gstin);
   const [savedToast, setSavedToast] = useState<string | null>(null);
-
-  // Test slip modal state
-  const [testPrinterName, setTestPrinterName] = useState<string | null>(null);
-  const [showBluetoothPicker, setShowBluetoothPicker] = useState(false);
-  const [showPrinterSetup, setShowPrinterSetup] = useState(false);
 
   // Sync local inputs if edited from header or another tab
   useEffect(() => {
@@ -102,22 +85,6 @@ export const AdminPage: React.FC = () => {
     ],
     state.pricing
   );
-
-  const handlePrintTestSlip = async (printerLabel: string) => {
-    if (hardwarePrinter.connected || hardwarePrinter.transport !== null || hardwarePrinter.savedPrinter !== null) {
-      const res = await printJobsSilently([
-        buildTestSlipPrintJob(
-          state.restaurant,
-          hardwarePrinter.deviceName || hardwarePrinter.savedPrinter?.deviceName || printerLabel
-        ),
-      ]);
-      if (res.printed) {
-        showToast(`Test slip printed directly to ${res.deviceName || hardwarePrinter.deviceName}`);
-        return;
-      }
-    }
-    setTestPrinterName(printerLabel);
-  };
 
   if (!rolePermissions.canAccessAdmin) {
     return <Navigate to={rolePermissions.homeRoute} replace />;
@@ -595,183 +562,28 @@ export const AdminPage: React.FC = () => {
       {/* 5. Menu Management (Add, Delete, Clear All, CSV / Bulk Load) */}
       {rolePermissions.canManageMenuAndInventory && <AdminMenuManager onNotify={showToast} />}
 
-      {/* 5. Printer Setup (Clean USB & Bluetooth Connect) */}
+      {/* 5. Printers & Counter Routing */}
       <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-2xs">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-orange-50 text-[#C2410C]">
-              <Printer className="h-5 w-5" />
-            </span>
-            <div>
-              <h2 className="text-sm font-bold text-zinc-900">Printer Setup</h2>
-              <p className="text-xs text-stone-500">
-                {hardwarePrinter.connected
-                  ? `Connected: ${hardwarePrinter.deviceName}`
-                  : hardwarePrinter.savedPrinter
-                  ? `Saved: ${hardwarePrinter.savedPrinter.deviceName} (auto-connects on print)`
-                  : 'Connect a USB or Bluetooth printer'}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={async () => {
-                const ok = await connectUsbPrinter();
-                if (ok) showToast('USB printer connected');
-              }}
-              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#C2410C] px-4 text-xs font-bold text-white shadow-xs transition hover:bg-[#9A3412]"
-            >
-              <Usb className="h-4 w-4" />
-              Connect USB Printer
-            </button>
-
-            <button
-              type="button"
-              onClick={async () => {
-                if (directPrinter.isNativeAndroidBluetooth()) {
-                  setShowBluetoothPicker(true);
-                  return;
-                }
-                const ok = await connectBluetoothPrinter();
-                if (ok) showToast('Bluetooth printer connected');
-              }}
-              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-zinc-900 px-4 text-xs font-bold text-white shadow-xs transition hover:bg-zinc-800"
-            >
-              <Bluetooth className="h-4 w-4" />
-              Connect Bluetooth Printer
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handlePrintTestSlip(state.printer.receiptPrinterName)}
-              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3.5 text-xs font-bold text-zinc-800 transition hover:bg-stone-50"
-            >
-              <Printer className="h-4 w-4" />
-              Test Print
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowPrinterSetup(true)}
-              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3.5 text-xs font-bold text-zinc-800 transition hover:bg-stone-50"
-            >
-              <Settings className="h-4 w-4" />
-              Printers & Counters
-            </button>
-
-            {(hardwarePrinter.connected || hardwarePrinter.savedPrinter) && (
-              <button
-                type="button"
-                onClick={async () => {
-                  await disconnectHardwarePrinter();
-                  showToast('Printer disconnected');
-                }}
-                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-red-200 bg-white px-3 text-xs font-bold text-red-600 transition hover:bg-red-50"
-              >
-                <Unplug className="h-4 w-4" />
-                Disconnect
-              </button>
-            )}
-          </div>
-        </div>
-
-        {hardwarePrinter.lastError && (
-          <div className="mb-4 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-950">
-            <AlertCircle className="h-4 w-4 shrink-0 text-amber-600" />
-            <span>{hardwarePrinter.lastError}</span>
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          {/* Paper Width */}
+        <div className="mb-4 flex items-center gap-2.5">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-orange-50 text-[#C2410C]">
+            <Printer className="h-5 w-5" />
+          </span>
           <div>
-            <p className="mb-1.5 text-xs font-semibold text-stone-600">Paper Size</p>
-            <div className="grid grid-cols-2 gap-2">
-              {(
-                [
-                  { cols: 32 as const, label: '58mm (2-inch)' },
-                  { cols: 48 as const, label: '80mm (3-inch)' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.cols}
-                  type="button"
-                  onClick={() => {
-                    updatePrinterSettings({ paperWidth: opt.cols });
-                    showToast(`Paper size set to ${opt.label}`);
-                  }}
-                  className={`min-h-[44px] rounded-xl border px-3 text-sm font-bold transition ${
-                    state.printer.paperWidth === opt.cols
-                      ? 'border-[#C2410C] bg-orange-50/70 text-[#C2410C]'
-                      : 'border-stone-200 bg-stone-50/50 text-zinc-800 hover:border-stone-300'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Simple Hardware Toggles */}
-          <div className="space-y-2 rounded-xl border border-stone-200 bg-stone-50/60 p-3">
-            {(
-              [
-                { key: 'autoCut' as const, title: 'Auto-Cut Paper' },
-                { key: 'kotBuzzer' as const, title: 'Kitchen Beep on KOT' },
-                { key: 'cashDrawerKick' as const, title: 'Open Cash Drawer on Cash Bill' },
-              ] as const
-            ).map((toggle) => (
-              <div key={toggle.key} className="flex items-center justify-between gap-3">
-                <span className="text-xs font-bold text-zinc-800">{toggle.title}</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={state.printer[toggle.key]}
-                  aria-label={toggle.title}
-                  onClick={() =>
-                    updatePrinterSettings({ [toggle.key]: !state.printer[toggle.key] })
-                  }
-                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                    state.printer[toggle.key] ? 'bg-[#C2410C]' : 'bg-stone-300'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                      state.printer[toggle.key] ? 'translate-x-6' : 'translate-x-1'
-                    }`}
-                  />
-                </button>
-              </div>
-            ))}
+            <h2 className="text-sm font-bold text-zinc-900">
+              Printers &amp; Counter Routing
+            </h2>
+            <p className="text-xs text-stone-500">
+              {multiPrinterState.anyConnected
+                ? `${multiPrinterState.profiles.filter((p) => p.connected).length} connected · ${multiPrinterState.profiles.length} configured`
+                : multiPrinterState.anySaved
+                ? `${multiPrinterState.profiles.length} saved printer(s) · auto-connects on print`
+                : 'Connect one or more USB / Bluetooth thermal printers and assign counters'}
+            </p>
           </div>
         </div>
+
+        <PrinterManagerPanel onNotify={showToast} />
       </section>
-
-      {testPrinterName && (
-        <ThermalPrintModal
-          restaurant={state.restaurant}
-          testSlipPrinterName={testPrinterName}
-          initialTab="test"
-          onClose={() => setTestPrinterName(null)}
-        />
-      )}
-
-      {showBluetoothPicker && (
-        <NativeBluetoothPickerModal
-          useMultiPrinter
-          onClose={() => setShowBluetoothPicker(false)}
-          onConnected={() => {
-            setShowBluetoothPicker(false);
-            showToast('Bluetooth printer connected');
-          }}
-        />
-      )}
-
-      {showPrinterSetup && (
-        <PrinterSetupModal onClose={() => setShowPrinterSetup(false)} />
-      )}
     </div>
   );
 };

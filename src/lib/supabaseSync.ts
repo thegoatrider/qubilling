@@ -907,3 +907,29 @@ export function subscribeToGuestOrderUpdates(
     void supabase?.removeChannel(channel);
   };
 }
+
+export async function deleteOrderFromSupabase(
+  scope: TenantScope,
+  orderId: string
+): Promise<void> {
+  if (!supabase || !scope.ownerId) return;
+  const { column, value } = getScopeFilterColumn(scope);
+
+  const { error: kotErr } = await supabase
+    .from('kots')
+    .delete()
+    .eq(column, value)
+    .eq('order_id', orderId);
+  if (kotErr) {
+    throw new Error(kotErr.message);
+  }
+
+  const { error: orderErr } = await supabase
+    .from('orders')
+    .delete()
+    .eq(column, value)
+    .eq('id', orderId);
+  if (orderErr) {
+    throw new Error(orderErr.message);
+  }
+}

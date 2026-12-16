@@ -33,6 +33,7 @@ export function buildReceiptPrintJob(
     tipPaise: order.tipPaise,
     totalGrossPaise: order.totalGrossPaise,
     paymentMode: order.paymentMode,
+    splitPayments: order.splitPayments,
     cashTenderedPaise: order.cashTenderedPaise,
     changeDuePaise: order.changeDuePaise,
   };

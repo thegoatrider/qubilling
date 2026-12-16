@@ -9,6 +9,7 @@ import {
   type PrinterSettings,
   type RestaurantProfile,
   type RestaurantTable,
+  type SplitPaymentLeg,
   type StockSpendEntry,
   type StockVariable,
 } from '../data/seed';
@@ -53,7 +54,12 @@ function toOrderRow(scope: TenantScope, o: OrderRecord) {
     table_number: o.tableNumber ?? null,
     table_label: o.tableLabel,
     base_status: o.baseStatus,
-    items: o.items,
+    items:
+      o.paymentMode === 'split' && o.splitPayments?.length && o.items.length > 0
+        ? o.items.map((item, idx) =>
+            idx === 0 ? { ...item, _splitPayments: o.splitPayments } : item
+          )
+        : o.items,
     subtotal_paise: o.subtotalPaise,
     discount_paise: o.discountPaise,
     discount_reason: o.discountReason ?? null,
@@ -66,7 +72,10 @@ function toOrderRow(scope: TenantScope, o: OrderRecord) {
     gst_percent: o.gstPercent,
     tip_paise: o.tipPaise ?? 0,
     total_gross_paise: o.totalGrossPaise,
-    payment_mode: o.paymentMode ?? null,
+    payment_mode:
+      o.paymentMode === 'split'
+        ? o.splitPayments?.[0]?.method ?? 'cash'
+        : o.paymentMode ?? null,
     cash_tendered_paise: o.cashTenderedPaise ?? null,
     change_due_paise: o.changeDuePaise ?? null,
     special_instructions: o.specialInstructions ?? null,
@@ -76,6 +85,18 @@ function toOrderRow(scope: TenantScope, o: OrderRecord) {
 }
 
 function fromOrderRow(r: Record<string, unknown>): OrderRecord {
+  const rawItems = Array.isArray(r.items) ? (r.items as Array<Record<string, unknown>>) : [];
+  let splitPayments: SplitPaymentLeg[] | undefined;
+  const cleanedItems = rawItems.map((item, idx) => {
+    if (idx === 0 && item && Array.isArray(item._splitPayments)) {
+      splitPayments = item._splitPayments as SplitPaymentLeg[];
+      const rest = { ...item };
+      delete rest._splitPayments;
+      return rest;
+    }
+    return item;
+  }) as OrderRecord['items'];
+
   return {
     id: String(r.id),
     orderNumber: String(r.order_number),
@@ -86,7 +107,7 @@ function fromOrderRow(r: Record<string, unknown>): OrderRecord {
     tableNumber: r.table_number != null ? Number(r.table_number) : undefined,
     tableLabel: String(r.table_label),
     baseStatus: r.base_status as OrderRecord['baseStatus'],
-    items: Array.isArray(r.items) ? (r.items as OrderRecord['items']) : [],
+    items: cleanedItems,
     subtotalPaise: Number(r.subtotal_paise || 0),
     discountPaise: Number(r.discount_paise || 0),
     discountReason: r.discount_reason ? String(r.discount_reason) : undefined,
@@ -99,7 +120,12 @@ function fromOrderRow(r: Record<string, unknown>): OrderRecord {
     gstPercent: Number(r.gst_percent ?? 5),
     tipPaise: r.tip_paise != null ? Number(r.tip_paise) : undefined,
     totalGrossPaise: Number(r.total_gross_paise || 0),
-    paymentMode: r.payment_mode ? (r.payment_mode as PaymentMode) : undefined,
+    paymentMode: splitPayments?.length
+      ? 'split'
+      : r.payment_mode
+      ? (r.payment_mode as PaymentMode)
+      : undefined,
+    splitPayments,
     cashTenderedPaise: r.cash_tendered_paise != null ? Number(r.cash_tendered_paise) : undefined,
     changeDuePaise: r.change_due_paise != null ? Number(r.change_due_paise) : undefined,
     specialInstructions: r.special_instructions ? String(r.special_instructions) : undefined,
@@ -367,9 +393,12 @@ export async function fetchFullStateFromSupabase(
       ? (s.kot_seq as Partial<Record<Station, number>>)
       : {};
 
+  const todayStamp = getLocalDateStamp();
+  const isSameDay = String(s.date_stamp || '') === todayStamp;
+
   return {
     version: 2,
-    dateStamp: String(s.date_stamp || getLocalDateStamp()),
+    dateStamp: todayStamp,
     restaurant: {
       name: String(s.name || DEFAULT_RESTAURANT.name),
       address: String(s.address || ''),
@@ -391,12 +420,12 @@ export async function fetchFullStateFromSupabase(
     stockVariables: parseStockVariablesFromRows(
       (invRes.data || []) as Record<string, unknown>[]
     ),
-    invoiceSeq: Number(s.invoice_seq || 0),
-    orderSeq: Number(s.order_seq || 0),
+    invoiceSeq: isSameDay ? Number(s.invoice_seq || 0) : 0,
+    orderSeq: isSameDay ? Number(s.order_seq || 0) : 0,
     kotSeq: {
-      food: Number(kotSeqRaw.food || 0),
-      beverage: Number(kotSeqRaw.beverage || 0),
-      dessert: Number(kotSeqRaw.dessert || 0),
+      food: isSameDay ? Number(kotSeqRaw.food || 0) : 0,
+      beverage: isSameDay ? Number(kotSeqRaw.beverage || 0) : 0,
+      dessert: isSameDay ? Number(kotSeqRaw.dessert || 0) : 0,
     },
     orders: (ordersRes.data || []).map((r) => fromOrderRow(r as Record<string, unknown>)),
     kots: (kotsRes.data || []).map((r) => fromKotRow(r as Record<string, unknown>)),

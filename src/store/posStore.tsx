@@ -9,10 +9,16 @@ import {
 import {
   decomposeOrderIntoStationKots,
   formatInvoiceNumber,
+  getLocalDateStamp,
   type LocalKotTicket,
 } from '../lib/kot-router';
 import { deriveOrderStatus, type DerivedOrderState, type KotStatus } from '../lib/kot-state-derivation';
 import { directPrinter, type DirectPrinterState } from '../lib/directPrinter';
+import {
+  multiPrinter,
+  type MultiPrinterSnapshot,
+  type PrinterCounter,
+} from '../lib/multiPrinter';
 import type { StructuredPrintJobData } from '../lib/escpos';
 import { isSupabaseConfigured } from '../lib/supabaseClient';
 import {
@@ -43,6 +49,7 @@ import {
   type PrinterSettings,
   type RestaurantProfile,
   type RestaurantTable,
+  type SplitPaymentLeg,
   type StockSpendEntry,
   type StockVariable,
 } from '../data/seed';
@@ -74,6 +81,29 @@ function purgeLegacyDemoStorage(): void {
   } catch {
     // ignore
   }
+}
+
+function parseOrderSeqNumber(orderNumber?: string): number | null {
+  if (!orderNumber) return null;
+  const match = orderNumber.match(/(\d+)$/);
+  if (!match) return null;
+  const n = Number(match[1]);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function normalizeDailyCounters(
+  state: PersistedDemoState,
+  now = new Date()
+): PersistedDemoState {
+  const todayStamp = getLocalDateStamp(now);
+  if (state.dateStamp === todayStamp) return state;
+  return {
+    ...state,
+    dateStamp: todayStamp,
+    orderSeq: 0,
+    invoiceSeq: 0,
+    kotSeq: { food: 0, beverage: 0, dessert: 0 },
+  };
 }
 
 function loadState(
@@ -108,7 +138,7 @@ function loadState(
     if (!Array.isArray(parsed.tables)) parsed.tables = [];
     if (!Array.isArray(parsed.stockVariables)) parsed.stockVariables = [];
     if (!Array.isArray(parsed.kots)) parsed.kots = [];
-    return parsed;
+    return normalizeDailyCounters(parsed);
   } catch {
     return createInitial();
   }
@@ -146,6 +176,7 @@ export interface CompletePosOrderParams {
   discount?: DiscountInput;
   tipPaise?: number;
   paymentMode: PaymentMode;
+  splitPayments?: SplitPaymentLeg[];
   cashTenderedPaise?: number;
   specialInstructions?: string;
 }
@@ -160,13 +191,22 @@ export interface PosStoreContextValue {
   cloudStatus: CloudSyncStatus;
   cloudError: string | null;
   hardwarePrinter: DirectPrinterState;
+  multiPrinterState: MultiPrinterSnapshot;
   connectUsbPrinter: () => Promise<boolean>;
   connectBluetoothPrinter: () => Promise<boolean>;
   connectSerialPrinter: () => Promise<boolean>;
   disconnectHardwarePrinter: () => Promise<void>;
+  togglePrinterCounter: (profileId: string, counter: PrinterCounter) => void;
+  reconnectPrinterProfile: (profileId: string) => Promise<boolean>;
+  disconnectPrinterProfile: (profileId: string) => Promise<void>;
+  removePrinterProfile: (profileId: string) => Promise<void>;
+  printTestSlipToProfile: (
+    profileId: string,
+    job: StructuredPrintJobData
+  ) => Promise<{ printed: boolean; deviceName?: string; error?: string }>;
   printJobsSilently: (
     jobs: StructuredPrintJobData[]
-  ) => Promise<{ printed: boolean; deviceName?: string; error?: string }>;
+  ) => Promise<{ printed: boolean; deviceName?: string; fallbackUsed?: boolean; error?: string }>;
   updateRestaurantName: (name: string) => void;
   updateRestaurantProfile: (patch: Partial<RestaurantProfile>) => void;
   updatePricingSettings: (patch: Partial<PricingSettings>) => void;
@@ -197,6 +237,7 @@ export interface PosStoreContextValue {
   markGuestOrderPaid: (params: {
     orderId: string;
     paymentMode: PaymentMode;
+    splitPayments?: SplitPaymentLeg[];
     cashTenderedPaise?: number;
     discount?: DiscountInput;
     tipPaise?: number;
@@ -278,6 +319,9 @@ export const PosStoreProvider: React.FC<{
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [hardwarePrinter, setHardwarePrinter] = useState<DirectPrinterState>(() =>
     directPrinter.getState()
+  );
+  const [multiPrinterState, setMultiPrinterState] = useState<MultiPrinterSnapshot>(() =>
+    multiPrinter.getSnapshot()
   );
   const channelRef = useRef<BroadcastChannel | null>(null);
   const tabIdRef = useRef<string>(`tab_${Math.random().toString(36).slice(2, 9)}`);
@@ -454,20 +498,94 @@ export const PosStoreProvider: React.FC<{
   }, [scope, workspaceKey, defaultProfile, isDemoEngine]);
 
   useEffect(() => {
-    return directPrinter.subscribe(setHardwarePrinter);
+    const unsubDirect = directPrinter.subscribe(setHardwarePrinter);
+    const unsubMulti = multiPrinter.subscribe((snap) => {
+      setMultiPrinterState(snap);
+      const connectedNames = snap.profiles
+        .filter((p) => p.connected)
+        .map((p) => p.name);
+      const primary =
+        snap.profiles.find((p) => p.counters.includes('pos')) || snap.profiles[0] || null;
+      setHardwarePrinter((prev) => ({
+        ...prev,
+        supportedUsb: snap.supportedUsb,
+        supportedBluetooth: snap.supportedBluetooth,
+        supportedSerial: snap.supportedSerial,
+        connected: snap.anyConnected,
+        transport: primary?.transport ?? prev.transport,
+        deviceName:
+          connectedNames.length > 0
+            ? connectedNames.join(' + ')
+            : primary?.name ?? prev.deviceName,
+        savedPrinter: primary?.meta ?? prev.savedPrinter,
+        lastError:
+          snap.profiles.find((p) => p.lastError)?.lastError ?? null,
+      }));
+    });
+    return () => {
+      unsubDirect();
+      unsubMulti();
+    };
   }, []);
 
-  const connectUsbPrinter = useCallback(() => directPrinter.connectUsb(), []);
-  const connectBluetoothPrinter = useCallback(() => directPrinter.connectBluetooth(), []);
+  const connectUsbPrinter = useCallback(async () => Boolean(await multiPrinter.connectUsb()), []);
+  const connectBluetoothPrinter = useCallback(
+    async () => Boolean(await multiPrinter.connectBluetooth()),
+    []
+  );
   const connectSerialPrinter = useCallback(
     () => directPrinter.connectSerial(state.printer.serialBaudRate),
     [state.printer.serialBaudRate]
   );
-  const disconnectHardwarePrinter = useCallback(() => directPrinter.disconnect(), []);
+  const disconnectHardwarePrinter = useCallback(async () => {
+    const snap = multiPrinter.getSnapshot();
+    for (const p of snap.profiles) {
+      await multiPrinter.disconnectProfile(p.id);
+    }
+    await directPrinter.disconnect();
+  }, []);
+
+  const togglePrinterCounter = useCallback(
+    (profileId: string, counter: PrinterCounter) => {
+      multiPrinter.toggleProfileCounter(profileId, counter);
+    },
+    []
+  );
+
+  const reconnectPrinterProfile = useCallback(
+    (profileId: string) => multiPrinter.reconnectProfile(profileId),
+    []
+  );
+
+  const disconnectPrinterProfile = useCallback(
+    (profileId: string) => multiPrinter.disconnectProfile(profileId),
+    []
+  );
+
+  const removePrinterProfile = useCallback(
+    (profileId: string) => multiPrinter.removeProfile(profileId),
+    []
+  );
+
+  const printTestSlipToProfile = useCallback(
+    (profileId: string, job: StructuredPrintJobData) =>
+      multiPrinter.printTestSlip(profileId, job, {
+        paperWidth: state.printer.paperWidth,
+        cut: state.printer.autoCut,
+        buzzer: state.printer.kotBuzzer,
+        kickDrawer: state.printer.cashDrawerKick,
+      }),
+    [
+      state.printer.paperWidth,
+      state.printer.autoCut,
+      state.printer.kotBuzzer,
+      state.printer.cashDrawerKick,
+    ]
+  );
 
   const printJobsSilently = useCallback(
     (jobs: StructuredPrintJobData[]) =>
-      directPrinter.printJobs(jobs, {
+      multiPrinter.printJobsToCounters(jobs, {
         paperWidth: state.printer.paperWidth,
         cut: state.printer.autoCut,
         buzzer: state.printer.kotBuzzer,
@@ -947,8 +1065,9 @@ export const PosStoreProvider: React.FC<{
 
   const saveOpenBill = useCallback(
     (params: SaveOpenBillParams) => {
-      const { nextState, order, newKots } = commit((prev) => {
+      const { nextState, order, newKots } = commit((rawPrev) => {
         const now = new Date();
+        const prev = normalizeDailyCounters(rawPrev, now);
         const existing = findOpenHeldOrderForSlot(
           prev.orders,
           params.slotKey,
@@ -1003,11 +1122,15 @@ export const PosStoreProvider: React.FC<{
           };
         });
 
-        const nextOrderSeq = existing ? prev.orderSeq : prev.orderSeq + 1;
+        const existingSeq = existing ? parseOrderSeqNumber(existing.orderNumber) : null;
+        const nextOrderSeq = existing
+          ? Math.max(prev.orderSeq, existingSeq ?? prev.orderSeq)
+          : prev.orderSeq + 1;
+        const activeSeq = existingSeq ?? nextOrderSeq;
         const orderNumber = existing
           ? existing.orderNumber
-          : `ORD-${String(nextOrderSeq).padStart(3, '0')}`;
-        const orderId = existing ? existing.id : `ord_${now.getTime()}_${nextOrderSeq}`;
+          : `ORD-${String(activeSeq).padStart(3, '0')}`;
+        const orderId = existing ? existing.id : `ord_${now.getTime()}_${activeSeq}`;
 
         const order: OrderRecord = {
           id: orderId,
@@ -1035,11 +1158,13 @@ export const PosStoreProvider: React.FC<{
           createdAt: existing ? existing.createdAt : now.toISOString(),
         };
 
-        const kotSeq = { ...prev.kotSeq };
-        const allocate = (st: Station) => {
-          kotSeq[st] = (kotSeq[st] || 0) + 1;
-          return kotSeq[st];
+        // Keep all KOTs for this order (across all stations & add-on rounds) synced to the same daily number
+        const kotSeq = {
+          food: Math.max(prev.kotSeq.food || 0, activeSeq),
+          beverage: Math.max(prev.kotSeq.beverage || 0, activeSeq),
+          dessert: Math.max(prev.kotSeq.dessert || 0, activeSeq),
         };
+        const allocate = (_st: Station) => activeSeq;
 
         const newKots =
           deltaItems.length > 0
@@ -1063,7 +1188,9 @@ export const PosStoreProvider: React.FC<{
 
         const next: PersistedDemoState = {
           ...prev,
+          dateStamp: getLocalDateStamp(now),
           orderSeq: nextOrderSeq,
+          invoiceSeq: Math.max(prev.invoiceSeq, nextOrderSeq),
           kotSeq,
           orders: nextOrders,
           kots: [...prev.kots, ...newKots],
@@ -1079,8 +1206,9 @@ export const PosStoreProvider: React.FC<{
 
   const completePosOrder = useCallback(
     (params: CompletePosOrderParams) => {
-      const { nextState, order, updatedKots } = commit((prev) => {
+      const { nextState, order, updatedKots } = commit((rawPrev) => {
         const now = new Date();
+        const prev = normalizeDailyCounters(rawPrev, now);
         const existing = params.openOrderId
           ? prev.orders.find((o) => o.id === params.openOrderId && o.baseStatus === 'held')
           : findOpenHeldOrderForSlot(
@@ -1090,13 +1218,20 @@ export const PosStoreProvider: React.FC<{
               params.tableNumber
             );
 
-        const nextOrderSeq = existing ? prev.orderSeq : prev.orderSeq + 1;
-        const nextInvoiceSeq = prev.invoiceSeq + 1;
+        const existingSeq =
+          existing && getLocalDateStamp(new Date(existing.createdAt)) === getLocalDateStamp(now)
+            ? parseOrderSeqNumber(existing.orderNumber)
+            : null;
+        const nextOrderSeq = existingSeq
+          ? Math.max(prev.orderSeq, existingSeq)
+          : prev.orderSeq + 1;
+        const activeSeq = existingSeq ?? nextOrderSeq;
+        const nextInvoiceSeq = Math.max(prev.invoiceSeq, activeSeq);
         const orderNumber = existing
           ? existing.orderNumber
-          : `ORD-${String(nextOrderSeq).padStart(3, '0')}`;
-        const invoiceNumber = formatInvoiceNumber(nextInvoiceSeq, now);
-        const orderId = existing ? existing.id : `ord_${now.getTime()}_${nextOrderSeq}`;
+          : `ORD-${String(activeSeq).padStart(3, '0')}`;
+        const invoiceNumber = formatInvoiceNumber(activeSeq, now);
+        const orderId = existing ? existing.id : `ord_${now.getTime()}_${activeSeq}`;
         const matchedTable =
           params.orderType === 'dine_in'
             ? prev.tables.find((t) => t.number === (params.tableNumber ?? 1))
@@ -1144,6 +1279,8 @@ export const PosStoreProvider: React.FC<{
           tipPaise: bill.tipPaise,
           totalGrossPaise: bill.totalGrossPaise,
           paymentMode: params.paymentMode,
+          splitPayments:
+            params.paymentMode === 'split' ? params.splitPayments : undefined,
           cashTenderedPaise,
           changeDuePaise,
           specialInstructions: params.specialInstructions?.trim() || undefined,
@@ -1164,8 +1301,14 @@ export const PosStoreProvider: React.FC<{
 
         const next: PersistedDemoState = {
           ...prev,
+          dateStamp: getLocalDateStamp(now),
           orderSeq: nextOrderSeq,
           invoiceSeq: nextInvoiceSeq,
+          kotSeq: {
+            food: Math.max(prev.kotSeq.food || 0, activeSeq),
+            beverage: Math.max(prev.kotSeq.beverage || 0, activeSeq),
+            dessert: Math.max(prev.kotSeq.dessert || 0, activeSeq),
+          },
           orders: nextOrders,
           kots: nextKots,
         };
@@ -1208,8 +1351,9 @@ export const PosStoreProvider: React.FC<{
       items: LineItemInput[];
       specialInstructions?: string;
     }) => {
-      const { nextState, order } = commit((prev) => {
+      const { nextState, order } = commit((rawPrev) => {
         const now = new Date();
+        const prev = normalizeDailyCounters(rawPrev, now);
         const nextOrderSeq = prev.orderSeq + 1;
         const orderNumber = `ORD-${String(nextOrderSeq).padStart(3, '0')}`;
         const orderId = `ord_guest_${now.getTime()}_${nextOrderSeq}`;
@@ -1243,7 +1387,9 @@ export const PosStoreProvider: React.FC<{
 
         const next: PersistedDemoState = {
           ...prev,
+          dateStamp: getLocalDateStamp(now),
           orderSeq: nextOrderSeq,
+          invoiceSeq: Math.max(prev.invoiceSeq, nextOrderSeq),
           orders: [order, ...prev.orders],
         };
 
@@ -1259,19 +1405,27 @@ export const PosStoreProvider: React.FC<{
     (params: {
       orderId: string;
       paymentMode: PaymentMode;
+      splitPayments?: SplitPaymentLeg[];
       cashTenderedPaise?: number;
       discount?: DiscountInput;
       tipPaise?: number;
     }) => {
-      const outcome = commit((prev) => {
+      const outcome = commit((rawPrev) => {
+        const now = new Date();
+        const prev = normalizeDailyCounters(rawPrev, now);
         const existing = prev.orders.find((o) => o.id === params.orderId);
         if (!existing || existing.baseStatus !== 'payment_pending') {
           return { next: prev, result: null };
         }
 
-        const now = new Date();
-        const nextInvoiceSeq = prev.invoiceSeq + 1;
-        const invoiceNumber = formatInvoiceNumber(nextInvoiceSeq, now);
+        const existingSeq =
+          getLocalDateStamp(new Date(existing.createdAt)) === getLocalDateStamp(now)
+            ? parseOrderSeqNumber(existing.orderNumber)
+            : null;
+        const activeSeq = existingSeq ?? prev.orderSeq + 1;
+        const nextOrderSeq = Math.max(prev.orderSeq, activeSeq);
+        const nextInvoiceSeq = Math.max(prev.invoiceSeq, activeSeq);
+        const invoiceNumber = formatInvoiceNumber(activeSeq, now);
 
         const lineInputs: LineItemInput[] = existing.items.map((i) => ({
           menuItemId: i.menuItemId,
@@ -1313,16 +1467,19 @@ export const PosStoreProvider: React.FC<{
           tipPaise: bill.tipPaise,
           totalGrossPaise: bill.totalGrossPaise,
           paymentMode: params.paymentMode,
+          splitPayments:
+            params.paymentMode === 'split' ? params.splitPayments : undefined,
           cashTenderedPaise,
           changeDuePaise,
           paidAt: now.toISOString(),
         };
 
-        const kotSeq = { ...prev.kotSeq };
-        const allocate = (st: Station) => {
-          kotSeq[st] = (kotSeq[st] || 0) + 1;
-          return kotSeq[st];
+        const kotSeq = {
+          food: Math.max(prev.kotSeq.food || 0, activeSeq),
+          beverage: Math.max(prev.kotSeq.beverage || 0, activeSeq),
+          dessert: Math.max(prev.kotSeq.dessert || 0, activeSeq),
         };
+        const allocate = (_st: Station) => activeSeq;
 
         const newKots = decomposeOrderIntoStationKots(
           {
@@ -1340,6 +1497,8 @@ export const PosStoreProvider: React.FC<{
 
         const next: PersistedDemoState = {
           ...prev,
+          dateStamp: getLocalDateStamp(now),
+          orderSeq: nextOrderSeq,
           invoiceSeq: nextInvoiceSeq,
           kotSeq,
           orders: prev.orders.map((o) => (o.id === paidOrder.id ? paidOrder : o)),
@@ -1501,10 +1660,16 @@ export const PosStoreProvider: React.FC<{
         cloudStatus,
         cloudError,
         hardwarePrinter,
+        multiPrinterState,
         connectUsbPrinter,
         connectBluetoothPrinter,
         connectSerialPrinter,
         disconnectHardwarePrinter,
+        togglePrinterCounter,
+        reconnectPrinterProfile,
+        disconnectPrinterProfile,
+        removePrinterProfile,
+        printTestSlipToProfile,
         printJobsSilently,
         updateRestaurantName,
         updateRestaurantProfile,

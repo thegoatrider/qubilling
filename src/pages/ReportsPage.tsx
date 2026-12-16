@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { usePosStore } from '../store/posStore';
 import { formatPaiseInr } from '../lib/pricing-tax-engine';
+import { formatDateTimeDDMMYYYY } from '../lib/dateTimeFormat';
 import type { OrderRecord, PaymentMode } from '../data/seed';
 import { ThermalPrintModal } from '../components/ThermalPrintModal';
 import {
@@ -837,13 +838,7 @@ export const ReportsPage: React.FC = () => {
                       {order.invoiceNumber}
                     </td>
                     <td className="py-3 pr-3 text-xs text-stone-500 tabular-nums">
-                      {new Date(order.paidAt || order.createdAt).toLocaleString('en-IN', {
-                        day: 'numeric',
-                        month: 'short',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                        hour12: true,
-                      })}
+                      {formatDateTimeDDMMYYYY(order.paidAt || order.createdAt)}
                     </td>
                     <td className="py-3 pr-3 text-xs font-semibold text-zinc-800">
                       {order.tableLabel}
@@ -857,6 +852,13 @@ export const ReportsPage: React.FC = () => {
                       <span className="rounded-md bg-stone-100 px-2 py-0.5 text-[11px] font-bold text-stone-700 uppercase">
                         {order.paymentMode}
                       </span>
+                      {order.paymentMode === 'split' && order.splitPayments && order.splitPayments.length > 0 && (
+                        <p className="mt-0.5 text-[10px] text-stone-500">
+                          {order.splitPayments
+                            .map((s) => `${s.method.toUpperCase()} ${formatPaiseInr(s.amountPaise)}`)
+                            .join(' + ')}
+                        </p>
+                      )}
                     </td>
                     <td className="py-3 pr-3 text-right text-xs text-stone-600 tabular-nums">
                       {formatPaiseInr(order.totalGstPaise)}

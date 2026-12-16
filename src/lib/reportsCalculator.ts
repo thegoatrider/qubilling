@@ -305,6 +305,7 @@ export function computePeriodReport(
     upi: { count: 0, totalPaise: 0 },
     card: { count: 0, totalPaise: 0 },
     cash: { count: 0, totalPaise: 0 },
+    split: { count: 0, totalPaise: 0 },
   };
 
   const stationRevenue: Record<Station, { qty: number; totalPaise: number }> = {
@@ -329,7 +330,16 @@ export function computePeriodReport(
     serviceChargePaise += order.serviceChargePaise;
     totalTipsPaise += order.tipPaise || 0;
 
-    if (order.paymentMode) {
+    if (order.paymentMode === 'split' && order.splitPayments && order.splitPayments.length > 0) {
+      paymentModes.split.count += 1;
+      paymentModes.split.totalPaise += order.totalGrossPaise;
+      for (const leg of order.splitPayments) {
+        if (paymentModes[leg.method]) {
+          paymentModes[leg.method].count += 1;
+          paymentModes[leg.method].totalPaise += leg.amountPaise;
+        }
+      }
+    } else if (order.paymentMode) {
       paymentModes[order.paymentMode].count += 1;
       paymentModes[order.paymentMode].totalPaise += order.totalGrossPaise;
     }

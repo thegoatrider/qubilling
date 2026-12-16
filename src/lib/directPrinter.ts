@@ -144,10 +144,18 @@ export interface BluetoothPrinterCandidate {
   rssi?: number;
 }
 
-function loadSavedPrinterMeta(): SavedPrinterMeta | null {
+function getPrinterMetaStorageKey(storageId?: string): string {
+  return storageId ? `${LAST_PRINTER_META_KEY}_${storageId}` : LAST_PRINTER_META_KEY;
+}
+
+function getBleIdStorageKey(storageId?: string): string {
+  return storageId ? `${LAST_BLE_DEVICE_ID_KEY}_${storageId}` : LAST_BLE_DEVICE_ID_KEY;
+}
+
+function loadSavedPrinterMeta(storageId?: string): SavedPrinterMeta | null {
   if (typeof localStorage === 'undefined') return null;
   try {
-    const raw = localStorage.getItem(LAST_PRINTER_META_KEY);
+    const raw = localStorage.getItem(getPrinterMetaStorageKey(storageId));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<SavedPrinterMeta>;
     if (
@@ -168,24 +176,24 @@ function loadSavedPrinterMeta(): SavedPrinterMeta | null {
   return null;
 }
 
-function savePrinterMeta(meta: SavedPrinterMeta): void {
+function savePrinterMeta(meta: SavedPrinterMeta, storageId?: string): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(LAST_PRINTER_META_KEY, JSON.stringify(meta));
+    localStorage.setItem(getPrinterMetaStorageKey(storageId), JSON.stringify(meta));
     const bleId = meta.bleDeviceId || meta.deviceId;
     if ((meta.transport === 'bluetooth' || meta.transport === 'ble') && bleId) {
-      localStorage.setItem(LAST_BLE_DEVICE_ID_KEY, bleId);
+      localStorage.setItem(getBleIdStorageKey(storageId), bleId);
     }
   } catch {
     // ignore storage errors
   }
 }
 
-function clearSavedPrinterMeta(): void {
+function clearSavedPrinterMeta(storageId?: string): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    localStorage.removeItem(LAST_PRINTER_META_KEY);
-    localStorage.removeItem(LAST_BLE_DEVICE_ID_KEY);
+    localStorage.removeItem(getPrinterMetaStorageKey(storageId));
+    localStorage.removeItem(getBleIdStorageKey(storageId));
   } catch {
     // ignore storage errors
   }
@@ -418,7 +426,8 @@ function getSerial(): WebSerialNavigator | null {
   return ((navigator as unknown as { serial?: WebSerialNavigator }).serial) || null;
 }
 
-class DirectThermalPrinterManager {
+export class DirectThermalPrinterManager {
+  private readonly storageId?: string;
   private usbDevice: WebUsbDevice | null = null;
   private usbInterfaceNumber = 0;
   private usbOutEndpoint = 1;
@@ -442,9 +451,12 @@ class DirectThermalPrinterManager {
   private activeWrites = 0;
   private listeners = new Set<Listener>();
 
-  private state: DirectPrinterState = (() => {
-    const saved = loadSavedPrinterMeta();
-    return {
+  private state: DirectPrinterState;
+
+  constructor(storageId?: string) {
+    this.storageId = storageId;
+    const saved = loadSavedPrinterMeta(storageId);
+    this.state = {
       supportedUsb: Boolean(getUsb()),
       supportedBluetooth: isNativePlatform() || Boolean(getBluetooth()),
       supportedSerial: Boolean(getSerial()),
@@ -454,9 +466,6 @@ class DirectThermalPrinterManager {
       savedPrinter: saved,
       lastError: null,
     };
-  })();
-
-  constructor() {
     const usb = getUsb();
     if (usb) {
       usb.addEventListener('connect', () => {
@@ -583,7 +592,7 @@ class DirectThermalPrinterManager {
       usbVendorId: device.vendorId,
       usbProductId: device.productId,
     };
-    savePrinterMeta(savedMeta);
+    savePrinterMeta(savedMeta, this.storageId);
 
     this.updateState({
       connected: true,
@@ -614,7 +623,7 @@ class DirectThermalPrinterManager {
       usbVendorId: info?.usbVendorId,
       usbProductId: info?.usbProductId,
     };
-    savePrinterMeta(savedMeta);
+    savePrinterMeta(savedMeta, this.storageId);
 
     this.updateState({
       connected: true,
@@ -781,7 +790,7 @@ class DirectThermalPrinterManager {
       deviceId: device.id,
       ...(btTransport === 'classic' ? { classicAddress: device.id } : { bleDeviceId: device.id }),
     };
-    savePrinterMeta(savedMeta);
+    savePrinterMeta(savedMeta, this.storageId);
 
     this.updateState({
       connected: true,
@@ -937,7 +946,7 @@ class DirectThermalPrinterManager {
     let lastId: string | null = savedMeta?.bleDeviceId ?? savedMeta?.deviceId ?? null;
     if (!lastId) {
       try {
-        lastId = localStorage.getItem(LAST_BLE_DEVICE_ID_KEY);
+        lastId = localStorage.getItem(getBleIdStorageKey(this.storageId));
       } catch {
         // ignore
       }
@@ -999,7 +1008,7 @@ class DirectThermalPrinterManager {
     if (this.autoReconnectPromise) return this.autoReconnectPromise;
 
     this.serialBaudRate = baudRate;
-    const savedMeta = loadSavedPrinterMeta();
+    const savedMeta = loadSavedPrinterMeta(this.storageId);
 
     this.autoReconnectPromise = (async () => {
       const order: Array<Exclude<DirectTransport, null>> = [
@@ -1204,7 +1213,7 @@ class DirectThermalPrinterManager {
     this.stopBleTimers();
 
     if (clearSaved) {
-      clearSavedPrinterMeta();
+      clearSavedPrinterMeta(this.storageId);
     }
 
     if (this.usbDevice) {

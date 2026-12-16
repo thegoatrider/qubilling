@@ -39,7 +39,13 @@ export interface PrinterSettings {
   dessertPrinterName: string;
 }
 
-export type PaymentMode = 'cash' | 'card' | 'upi';
+export type BasePaymentMode = 'cash' | 'card' | 'upi';
+export type PaymentMode = BasePaymentMode | 'split';
+
+export interface SplitPaymentLeg {
+  method: BasePaymentMode;
+  amountPaise: number;
+}
 
 export interface OrderRecord {
   id: string;
@@ -78,6 +84,7 @@ export interface OrderRecord {
   tipPaise?: number;
   totalGrossPaise: number;
   paymentMode?: PaymentMode;
+  splitPayments?: SplitPaymentLeg[];
   cashTenderedPaise?: number;
   changeDuePaise?: number;
   specialInstructions?: string;

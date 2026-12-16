@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { usePosStore } from '../store/posStore';
 import { formatPaiseInr } from '../lib/pricing-tax-engine';
+import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from '../lib/dateTimeFormat';
 import {
   RECEIPTS_CHANGED_EVENT,
   countReceiptsByVariable,
@@ -262,10 +263,7 @@ export const AdminInventoryManager: React.FC<AdminInventoryManagerProps> = ({
                         <span className="text-stone-400">
                           {' '}
                           · Last logged{' '}
-                          {new Date(variable.entries[0].spentAt).toLocaleDateString('en-IN', {
-                            day: 'numeric',
-                            month: 'short',
-                          })}
+                          {formatDateDDMMYYYY(variable.entries[0].spentAt)}
                         </span>
                       )}
                     </p>
@@ -380,13 +378,7 @@ export const AdminInventoryManager: React.FC<AdminInventoryManagerProps> = ({
                               <span className="text-stone-600">· {entry.note}</span>
                             )}
                             <span className="text-[11px] text-stone-400 tabular-nums">
-                              {new Date(entry.spentAt).toLocaleString('en-IN', {
-                                day: 'numeric',
-                                month: 'short',
-                                year: 'numeric',
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}
+                              {formatDateTimeDDMMYYYY(entry.spentAt)}
                             </span>
                           </div>
                           <button

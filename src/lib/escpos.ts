@@ -5,6 +5,7 @@
  */
 
 import type { Station } from './pricing-tax-engine';
+import { formatDateDDMMYYYY, formatTimeHHMM } from './dateTimeFormat';
 
 export interface StructuredPrintJobData {
   restaurantName?: string;
@@ -35,7 +36,8 @@ export interface StructuredPrintJobData {
   totalGrossPaise?: number;
   invoiceNumber?: string;
   gstin?: string;
-  paymentMode?: 'cash' | 'card' | 'upi';
+  paymentMode?: 'cash' | 'card' | 'upi' | 'split';
+  splitPayments?: Array<{ method: 'cash' | 'card' | 'upi'; amountPaise: number }>;
   cashTenderedPaise?: number;
   changeDuePaise?: number;
   reprintCount?: number;
@@ -69,7 +71,11 @@ export function buildEscPosBytes(
   if (options?.buzzer && job.type === 'kot_ticket') {
     payload += ESC_POS_COMMANDS.BUZZER_BEEP;
   }
-  if (options?.kickDrawer && job.type === 'customer_receipt' && job.paymentMode === 'cash') {
+  const hasCashPayment =
+    job.paymentMode === 'cash' ||
+    (job.paymentMode === 'split' &&
+      Boolean(job.splitPayments?.some((s) => s.method === 'cash' && s.amountPaise > 0)));
+  if (options?.kickDrawer && job.type === 'customer_receipt' && hasCashPayment) {
     payload += ESC_POS_COMMANDS.KICK_DRAWER;
   }
   if (options?.cut !== false) {
@@ -130,17 +136,8 @@ export function renderStructuredJobToAscii(
   const lines: string[] = [];
   const restName = (job.restaurantName || 'SAFFRON & BEAN BISTRO').toUpperCase();
   const restAddr = job.restaurantAddress || 'Indiranagar, Bengaluru';
-  const dt = new Date(job.createdAt);
-  const dateStr = dt.toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: '2-digit',
-    year: '2-digit',
-  });
-  const timeStr = dt.toLocaleTimeString('en-IN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: true,
-  });
+  const dateStr = formatDateDDMMYYYY(job.createdAt);
+  const timeStr = formatTimeHHMM(job.createdAt);
 
   if (job.type === 'test_slip') {
     lines.push(doubleSeparator);
@@ -202,7 +199,7 @@ export function renderStructuredJobToAscii(
   if (job.gstin) {
     lines.push(centerLine(`GSTIN: ${job.gstin}`, width));
   }
-  lines.push(centerLine('TAX INVOICE (DEMO)', width));
+  lines.push(centerLine('TAX INVOICE', width));
   lines.push(separator);
   lines.push(twoColumnLine('Inv:', job.invoiceNumber || job.orderNumber, width));
   lines.push(twoColumnLine(job.tableNumber, `${dateStr} ${timeStr}`, width));
@@ -261,6 +258,11 @@ export function renderStructuredJobToAscii(
   }
   if (job.paymentMode) {
     lines.push(twoColumnLine('Paid Via:', job.paymentMode.toUpperCase(), width));
+    if (job.paymentMode === 'split' && job.splitPayments && job.splitPayments.length > 0) {
+      for (const leg of job.splitPayments) {
+        lines.push(twoColumnLine(`  ${leg.method.toUpperCase()}:`, formatRs(leg.amountPaise), width));
+      }
+    }
   }
   if (job.cashTenderedPaise && job.cashTenderedPaise > 0) {
     lines.push(twoColumnLine('Cash Tendered:', formatRs(job.cashTenderedPaise), width));
@@ -270,7 +272,6 @@ export function renderStructuredJobToAscii(
   }
   lines.push(doubleSeparator);
   lines.push(centerLine('Thank You! Visit Again.', width));
-  lines.push(centerLine('Demo Build - Sample GSTIN', width));
 
   return lines.join('\n');
 }

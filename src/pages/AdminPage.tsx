@@ -22,6 +22,7 @@ import { usePosStore } from '../store/posStore';
 import { calculateOrderBill, formatPaiseInr } from '../lib/pricing-tax-engine';
 import { buildTestSlipPrintJob } from '../lib/printJobBuilders';
 import { NativeBluetoothPickerModal, ThermalPrintModal } from '../components/ThermalPrintModal';
+import { PrinterSetupModal } from '../components/PrinterSetupModal';
 import { directPrinter } from '../lib/directPrinter';
 import { WHATSAPP_RENEW_URL } from '../lib/subscriptionService';
 import { AdminMenuManager } from '../components/AdminMenuManager';
@@ -68,6 +69,7 @@ export const AdminPage: React.FC = () => {
   // Test slip modal state
   const [testPrinterName, setTestPrinterName] = useState<string | null>(null);
   const [showBluetoothPicker, setShowBluetoothPicker] = useState(false);
+  const [showPrinterSetup, setShowPrinterSetup] = useState(false);
 
   // Sync local inputs if edited from header or another tab
   useEffect(() => {
@@ -650,6 +652,15 @@ export const AdminPage: React.FC = () => {
               Test Print
             </button>
 
+            <button
+              type="button"
+              onClick={() => setShowPrinterSetup(true)}
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3.5 text-xs font-bold text-zinc-800 transition hover:bg-stone-50"
+            >
+              <Settings className="h-4 w-4" />
+              Printers & Counters
+            </button>
+
             {(hardwarePrinter.connected || hardwarePrinter.savedPrinter) && (
               <button
                 type="button"
@@ -749,12 +760,17 @@ export const AdminPage: React.FC = () => {
 
       {showBluetoothPicker && (
         <NativeBluetoothPickerModal
+          useMultiPrinter
           onClose={() => setShowBluetoothPicker(false)}
           onConnected={() => {
             setShowBluetoothPicker(false);
             showToast('Bluetooth printer connected');
           }}
         />
+      )}
+
+      {showPrinterSetup && (
+        <PrinterSetupModal onClose={() => setShowPrinterSetup(false)} />
       )}
     </div>
   );

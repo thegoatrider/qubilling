@@ -17,14 +17,17 @@ import {
   ShoppingBag,
   SlidersHorizontal,
   Smartphone,
+  Split,
   Trash2,
   X,
 } from 'lucide-react';
 import {
   DISCOUNT_REASONS,
+  type BasePaymentMode,
   type MenuItem,
   type OrderRecord,
   type PaymentMode,
+  type SplitPaymentLeg,
 } from '../data/seed';
 import {
   calculateOrderBill,
@@ -76,6 +79,141 @@ function hydrateCartFromOrder(order: OrderRecord): CartLine[] {
     specialInstructions: item.specialInstructions,
   }));
 }
+
+const BASE_PAYMENT_METHODS: ReadonlyArray<{ id: BasePaymentMode; label: string }> = [
+  { id: 'cash', label: 'Cash' },
+  { id: 'upi', label: 'UPI' },
+  { id: 'card', label: 'Card' },
+];
+
+function pickAlternateMethod(current: BasePaymentMode): BasePaymentMode {
+  return current === 'cash' ? 'upi' : 'cash';
+}
+
+function computeSplitPayment(
+  totalGrossPaise: number,
+  method1: BasePaymentMode,
+  method2: BasePaymentMode,
+  amount1Rupees: string
+): { amt1Paise: number; amt2Paise: number; valid: boolean; legs: SplitPaymentLeg[] } {
+  const parsed = Number(amount1Rupees);
+  const amt1Paise =
+    amount1Rupees.trim() === '' || Number.isNaN(parsed)
+      ? Math.floor(totalGrossPaise / 2)
+      : Math.round(parsed * 100);
+  const amt2Paise = totalGrossPaise - amt1Paise;
+  const valid =
+    totalGrossPaise > 0 &&
+    method1 !== method2 &&
+    amt1Paise > 0 &&
+    amt2Paise > 0;
+  return {
+    amt1Paise,
+    amt2Paise,
+    valid,
+    legs: [
+      { method: method1, amountPaise: amt1Paise },
+      { method: method2, amountPaise: amt2Paise },
+    ],
+  };
+}
+
+const SplitPaymentEditor: React.FC<{
+  totalGrossPaise: number;
+  method1: BasePaymentMode;
+  method2: BasePaymentMode;
+  amount1Rupees: string;
+  onChangeMethod1: (m: BasePaymentMode) => void;
+  onChangeMethod2: (m: BasePaymentMode) => void;
+  onChangeAmount1: (val: string) => void;
+}> = ({
+  totalGrossPaise,
+  method1,
+  method2,
+  amount1Rupees,
+  onChangeMethod1,
+  onChangeMethod2,
+  onChangeAmount1,
+}) => {
+  const { amt1Paise, amt2Paise, valid } = computeSplitPayment(
+    totalGrossPaise,
+    method1,
+    method2,
+    amount1Rupees
+  );
+  return (
+    <div className="mb-3 space-y-2 rounded-xl border border-stone-200 bg-white p-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <select
+          aria-label="First payment method"
+          value={method1}
+          onChange={(e) => {
+            const next = e.target.value as BasePaymentMode;
+            onChangeMethod1(next);
+            if (next === method2) onChangeMethod2(pickAlternateMethod(next));
+          }}
+          className="h-8 rounded-lg border border-stone-200 bg-stone-50 px-2 text-xs font-bold text-zinc-800 outline-none focus:border-[#C2410C]"
+        >
+          {BASE_PAYMENT_METHODS.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.label}
+            </option>
+          ))}
+        </select>
+        <div className="flex items-center gap-1">
+          <span className="text-xs font-semibold text-stone-500">₹</span>
+          <input
+            type="number"
+            min="1"
+            step="1"
+            value={amount1Rupees}
+            onChange={(e) => onChangeAmount1(e.target.value)}
+            placeholder={(Math.floor(totalGrossPaise / 2) / 100).toFixed(0)}
+            aria-label="First split amount"
+            className="h-8 w-24 rounded-lg border border-stone-200 px-2 text-right text-sm font-bold tabular-nums outline-none focus:border-[#C2410C]"
+          />
+        </div>
+      </div>
+
+      <div className="flex items-center justify-between gap-2">
+        <select
+          aria-label="Second payment method"
+          value={method2}
+          onChange={(e) => {
+            const next = e.target.value as BasePaymentMode;
+            onChangeMethod2(next);
+            if (next === method1) onChangeMethod1(pickAlternateMethod(next));
+          }}
+          className="h-8 rounded-lg border border-stone-200 bg-stone-50 px-2 text-xs font-bold text-zinc-800 outline-none focus:border-[#C2410C]"
+        >
+          {BASE_PAYMENT_METHODS.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.label}
+            </option>
+          ))}
+        </select>
+        <span
+          className={`text-sm font-bold tabular-nums ${
+            valid ? 'text-emerald-700' : 'text-red-600'
+          }`}
+        >
+          {formatPaiseInr(amt2Paise)}
+        </span>
+      </div>
+
+      {!valid && (
+        <p className="text-[11px] font-medium text-red-600">
+          Enter an amount between ₹1 and {formatPaiseInr(Math.max(0, totalGrossPaise - 100))}, and pick two different methods.
+        </p>
+      )}
+      {valid && amt1Paise + amt2Paise === totalGrossPaise && (
+        <p className="text-[11px] text-stone-500">
+          Remaining {formatPaiseInr(amt2Paise)} auto-assigned to {method2.toUpperCase()}.
+        </p>
+      )}
+    </div>
+  );
+};
 
 export const PosPage: React.FC = () => {
   const { canBill, rolePermissions } = useAuth();
@@ -131,6 +269,9 @@ export const PosPage: React.FC = () => {
   // Payment & Tip state
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('upi');
   const [cashTenderedRupees, setCashTenderedRupees] = useState<string>('');
+  const [splitMethod1, setSplitMethod1] = useState<BasePaymentMode>('cash');
+  const [splitMethod2, setSplitMethod2] = useState<BasePaymentMode>('upi');
+  const [splitAmount1Rupees, setSplitAmount1Rupees] = useState<string>('');
   const [tipRupees, setTipRupees] = useState<string>('');
 
   // Mobile drawer & direct silent print toast
@@ -148,6 +289,9 @@ export const PosPage: React.FC = () => {
   // Pending guest payment modal state
   const [settlingOrder, setSettlingOrder] = useState<OrderRecord | null>(null);
   const [settlePayMode, setSettlePayMode] = useState<PaymentMode>('upi');
+  const [settleSplitMethod1, setSettleSplitMethod1] = useState<BasePaymentMode>('cash');
+  const [settleSplitMethod2, setSettleSplitMethod2] = useState<BasePaymentMode>('upi');
+  const [settleSplitAmount1Rupees, setSettleSplitAmount1Rupees] = useState<string>('');
   const [settleTipRupees, setSettleTipRupees] = useState<string>('');
 
   // Print preview modal (only opened manually via banner "View", never auto-popped on Save/Complete)
@@ -501,6 +645,18 @@ export const PosPage: React.FC = () => {
     }
     setDiscountError('');
 
+    let splitPayments: SplitPaymentLeg[] | undefined;
+    if (paymentMode === 'split') {
+      const split = computeSplitPayment(
+        calculatedBill.totalGrossPaise,
+        splitMethod1,
+        splitMethod2,
+        splitAmount1Rupees
+      );
+      if (!split.valid) return;
+      splitPayments = split.legs;
+    }
+
     const { order } = completePosOrder({
       openOrderId: activeOpenOrder?.id,
       slotKey: activeSlotKey,
@@ -510,6 +666,7 @@ export const PosPage: React.FC = () => {
       discount: activeDiscount,
       tipPaise,
       paymentMode,
+      splitPayments,
       cashTenderedPaise: paymentMode === 'cash' ? cashTenderedPaise : undefined,
       specialInstructions: orderNote,
     });
@@ -519,6 +676,7 @@ export const PosPage: React.FC = () => {
     setDiscountInputVal('');
     setShowDiscount(false);
     setCashTenderedRupees('');
+    setSplitAmount1Rupees('');
     setTipRupees('');
     setConfirmVoid(false);
     setMobileCartOpen(false);
@@ -532,13 +690,20 @@ export const PosPage: React.FC = () => {
     );
   };
 
-  const handleSettleGuestOrder = async (order: OrderRecord, mode: PaymentMode, tipOverridePaise = 0) => {
+  const handleSettleGuestOrder = async (
+    order: OrderRecord,
+    mode: PaymentMode,
+    tipOverridePaise = 0,
+    splitPayments?: SplitPaymentLeg[]
+  ) => {
     if (!canBill || !rolePermissions.canSettlePayments) return;
     const result = markGuestOrderPaid({
       orderId: order.id,
       paymentMode: mode,
+      splitPayments,
       tipPaise: tipOverridePaise,
     });
+    setSettleSplitAmount1Rupees('');
     setSettlingOrder(null);
     if (result) {
       triggerHaptic('success');
@@ -1018,12 +1183,13 @@ export const PosPage: React.FC = () => {
         </div>
 
         {/* Payment Mode */}
-        <div className="mb-3 grid grid-cols-3 gap-2">
+        <div className="mb-3 grid grid-cols-4 gap-1.5">
           {(
             [
               { id: 'upi', label: 'UPI', icon: Smartphone },
               { id: 'card', label: 'Card', icon: CreditCard },
               { id: 'cash', label: 'Cash', icon: Banknote },
+              { id: 'split', label: 'Split', icon: Split },
             ] as const
           ).map((pm) => {
             const Icon = pm.icon;
@@ -1081,6 +1247,19 @@ export const PosPage: React.FC = () => {
           </div>
         )}
 
+        {/* Split Payment Calculator */}
+        {paymentMode === 'split' && cart.length > 0 && (
+          <SplitPaymentEditor
+            totalGrossPaise={calculatedBill.totalGrossPaise}
+            method1={splitMethod1}
+            method2={splitMethod2}
+            amount1Rupees={splitAmount1Rupees}
+            onChangeMethod1={setSplitMethod1}
+            onChangeMethod2={setSplitMethod2}
+            onChangeAmount1={setSplitAmount1Rupees}
+          />
+        )}
+
         {/* Dual Primary CTAs: Save Bill (KOT) + Complete Order (Direct Bill, No KOT) */}
         <div className="grid grid-cols-2 gap-2">
           <button
@@ -1119,7 +1298,17 @@ export const PosPage: React.FC = () => {
           {rolePermissions.canSettlePayments && (
           <button
             type="button"
-            disabled={!canBill || cart.length === 0}
+            disabled={
+              !canBill ||
+              cart.length === 0 ||
+              (paymentMode === 'split' &&
+                !computeSplitPayment(
+                  calculatedBill.totalGrossPaise,
+                  splitMethod1,
+                  splitMethod2,
+                  splitAmount1Rupees
+                ).valid)
+            }
             onClick={handleCompleteOrder}
             title={
               canBill
@@ -1808,8 +1997,8 @@ export const PosPage: React.FC = () => {
             <p className="mb-2 text-xs font-semibold tracking-wider text-stone-500 uppercase">
               Payment Mode Received
             </p>
-            <div className="mb-4 grid grid-cols-3 gap-2">
-              {(['upi', 'card', 'cash'] as const).map((m) => (
+            <div className="mb-3 grid grid-cols-4 gap-1.5">
+              {(['upi', 'card', 'cash', 'split'] as const).map((m) => (
                 <button
                   key={m}
                   type="button"
@@ -1825,6 +2014,18 @@ export const PosPage: React.FC = () => {
               ))}
             </div>
 
+            {settlePayMode === 'split' && (
+              <SplitPaymentEditor
+                totalGrossPaise={settlingOrder.totalGrossPaise - (settlingOrder.tipPaise ?? 0) + settleTipPaise}
+                method1={settleSplitMethod1}
+                method2={settleSplitMethod2}
+                amount1Rupees={settleSplitAmount1Rupees}
+                onChangeMethod1={setSettleSplitMethod1}
+                onChangeMethod2={setSettleSplitMethod2}
+                onChangeAmount1={setSettleSplitAmount1Rupees}
+              />
+            )}
+
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -1838,8 +2039,36 @@ export const PosPage: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => handleSettleGuestOrder(settlingOrder, settlePayMode, settleTipPaise)}
-                className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-700"
+                disabled={
+                  settlePayMode === 'split' &&
+                  !computeSplitPayment(
+                    settlingOrder.totalGrossPaise - (settlingOrder.tipPaise ?? 0) + settleTipPaise,
+                    settleSplitMethod1,
+                    settleSplitMethod2,
+                    settleSplitAmount1Rupees
+                  ).valid
+                }
+                onClick={() => {
+                  const totalWithTip =
+                    settlingOrder.totalGrossPaise - (settlingOrder.tipPaise ?? 0) + settleTipPaise;
+                  const split =
+                    settlePayMode === 'split'
+                      ? computeSplitPayment(
+                          totalWithTip,
+                          settleSplitMethod1,
+                          settleSplitMethod2,
+                          settleSplitAmount1Rupees
+                        )
+                      : null;
+                  if (split && !split.valid) return;
+                  void handleSettleGuestOrder(
+                    settlingOrder,
+                    settlePayMode,
+                    settleTipPaise,
+                    split?.legs
+                  );
+                }}
+                className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-stone-300"
               >
                 <CheckCircle2 className="h-4 w-4" />
                 Mark Paid &amp; Fire KOTs

@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Bluetooth, Printer, Receipt, RefreshCw, UtensilsCrossed, X } from 'lucide-react';
 import { directPrinter, type BluetoothPrinterCandidate } from '../lib/directPrinter';
+import { multiPrinter } from '../lib/multiPrinter';
 import { renderStructuredJobToAscii, type StructuredPrintJobData } from '../lib/escpos';
 import {
   buildKotPrintJob,
@@ -265,9 +267,10 @@ export const ThermalPrintModal: React.FC<ThermalPrintModalProps> = ({
 };
 
 export const NativeBluetoothPickerModal: React.FC<{
+  useMultiPrinter?: boolean;
   onConnected: () => void | Promise<void>;
   onClose: () => void;
-}> = ({ onConnected, onClose }) => {
+}> = ({ useMultiPrinter = false, onConnected, onClose }) => {
   const [classicDevices, setClassicDevices] = useState<BluetoothPrinterCandidate[]>([]);
   const [bleDevices, setBleDevices] = useState<BluetoothPrinterCandidate[]>([]);
   const [scanningBle, setScanningBle] = useState(false);
@@ -305,7 +308,9 @@ export const NativeBluetoothPickerModal: React.FC<{
   const handleSelect = async (device: BluetoothPrinterCandidate) => {
     setConnectingId(device.id);
     setError(null);
-    const ok = await directPrinter.connectPrinterCandidate(device);
+    const ok = useMultiPrinter
+      ? Boolean(await multiPrinter.connectPrinterCandidate(device))
+      : await directPrinter.connectPrinterCandidate(device);
     setConnectingId(null);
     if (ok) {
       await onConnected();
@@ -314,7 +319,7 @@ export const NativeBluetoothPickerModal: React.FC<{
     }
   };
 
-  return (
+  const modal = (
     <div
       className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
       role="dialog"
@@ -424,4 +429,7 @@ export const NativeBluetoothPickerModal: React.FC<{
       </div>
     </div>
   );
+
+  if (typeof document === 'undefined') return modal;
+  return createPortal(modal, document.body);
 };

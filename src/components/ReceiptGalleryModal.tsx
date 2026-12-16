@@ -49,14 +49,10 @@ interface ReceiptGalleryModalProps {
   onNotify: (msg: string) => void;
 }
 
+import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from '../lib/dateTimeFormat';
+
 function formatDate(iso: string) {
-  return new Date(iso).toLocaleString('en-IN', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  return formatDateTimeDDMMYYYY(iso);
 }
 
 export const ReceiptGalleryModal: React.FC<ReceiptGalleryModalProps> = ({
@@ -557,11 +553,7 @@ export const ReceiptGalleryModal: React.FC<ReceiptGalleryModalProps> = ({
                     <div className="flex items-center justify-between gap-1 px-2 py-1.5">
                       <div className="min-w-0">
                         <p className="truncate text-[11px] font-semibold text-zinc-800">
-                          {new Date(r.createdAt).toLocaleDateString('en-IN', {
-                            day: 'numeric',
-                            month: 'short',
-                            year: 'numeric',
-                          })}
+                          {formatDateDDMMYYYY(r.createdAt)}
                         </p>
                         <p className="flex items-center gap-1 text-[10px] text-stone-400">
                           {r.driveFileId ? (

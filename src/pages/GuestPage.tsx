@@ -81,6 +81,9 @@ export const GuestPage: React.FC = () => {
   );
 
   const [stationFilter, setStationFilter] = useState<'all' | Station>('all');
+  const [orderType, setOrderType] = useState<'dine_in' | 'takeaway'>('dine_in');
+  const [customerName, setCustomerName] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
   const [cart, setCart] = useState<GuestCartLine[]>([]);
   const [customizingItem, setCustomizingItem] = useState<MenuItem | null>(null);
   const [bagOpen, setBagOpen] = useState(false);
@@ -142,7 +145,8 @@ export const GuestPage: React.FC = () => {
       ? rawTable
       : fallbackTableNumber;
   const matchedTable = data?.tables.find((t) => t.number === tableNumber);
-  const tableLabel = matchedTable?.label || `Table ${tableNumber}`;
+  const dineInTableLabel = matchedTable?.label || `Table ${tableNumber}`;
+  const activeOrderLabel = orderType === 'takeaway' ? 'Takeaway' : dineInTableLabel;
 
   const tableOrders = useMemo(
     () =>
@@ -150,17 +154,21 @@ export const GuestPage: React.FC = () => {
         .filter(
           (o) =>
             o.source === 'guest' &&
-            o.tableNumber === tableNumber &&
-            o.baseStatus !== 'cancelled'
+            o.baseStatus !== 'cancelled' &&
+            (orderType === 'takeaway'
+              ? o.orderType === 'takeaway'
+              : o.orderType === 'dine_in' && o.tableNumber === tableNumber)
         )
         .slice(0, 3),
-    [data?.guestOrders, tableNumber]
+    [data?.guestOrders, orderType, tableNumber]
   );
 
   const filteredMenu = useMemo(
     () =>
       (data?.menu || []).filter(
-        (item) => stationFilter === 'all' || item.station === stationFilter
+        (item) =>
+          item.guestAvailable !== false &&
+          (stationFilter === 'all' || item.station === stationFilter)
       ),
     [data?.menu, stationFilter]
   );
@@ -279,6 +287,17 @@ export const GuestPage: React.FC = () => {
 
   const handlePlaceOrder = async () => {
     if (cart.length === 0 || !data || !data.ownerId) return;
+    const cleanName = customerName.trim();
+    const phoneDigits = customerPhone.replace(/\D/g, '');
+    if (!cleanName) {
+      setPlaceError('Please enter your name before placing the order.');
+      return;
+    }
+    if (phoneDigits.length < 10) {
+      setPlaceError('Please enter a valid 10-digit phone number.');
+      return;
+    }
+
     setPlaceError(null);
     setPlacingOrder(true);
     try {
@@ -293,9 +312,11 @@ export const GuestPage: React.FC = () => {
         id: orderId,
         orderNumber,
         source: 'guest',
-        orderType: 'dine_in',
-        tableNumber,
-        tableLabel,
+        orderType,
+        tableNumber: orderType === 'dine_in' ? tableNumber : undefined,
+        tableLabel: orderType === 'takeaway' ? 'Takeaway' : dineInTableLabel,
+        customerName: cleanName,
+        customerPhone: customerPhone.trim(),
         baseStatus: 'payment_pending',
         items: computed.lineItems,
         subtotalPaise: computed.subtotalPaise,
@@ -402,9 +423,30 @@ export const GuestPage: React.FC = () => {
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            <span className="rounded-xl bg-[#C2410C] px-3 py-1.5 text-xs font-extrabold text-white shadow-xs">
-              {tableLabel}
-            </span>
+            <div className="inline-flex rounded-xl border border-stone-200 bg-stone-100 p-0.5">
+              <button
+                type="button"
+                onClick={() => setOrderType('dine_in')}
+                className={`rounded-lg px-2.5 py-1 text-xs font-bold transition ${
+                  orderType === 'dine_in'
+                    ? 'bg-[#C2410C] text-white shadow-xs'
+                    : 'text-stone-600 hover:text-zinc-900'
+                }`}
+              >
+                {dineInTableLabel}
+              </button>
+              <button
+                type="button"
+                onClick={() => setOrderType('takeaway')}
+                className={`rounded-lg px-2.5 py-1 text-xs font-bold transition ${
+                  orderType === 'takeaway'
+                    ? 'bg-[#C2410C] text-white shadow-xs'
+                    : 'text-stone-600 hover:text-zinc-900'
+                }`}
+              >
+                Takeaway
+              </button>
+            </div>
             {user && (
               <Link
                 to="/"
@@ -449,7 +491,7 @@ export const GuestPage: React.FC = () => {
         {tableOrders.length > 0 && (
           <div className="mb-5 space-y-3">
             <p className="text-xs font-bold tracking-wider text-stone-500 uppercase">
-              Your {tableLabel} Orders (Live Status)
+              Your {activeOrderLabel} Orders (Live Status)
             </p>
             {tableOrders.map((order) => {
               const orderKots = data.kots.filter((k) => k.orderId === order.id);
@@ -696,7 +738,7 @@ export const GuestPage: React.FC = () => {
               <div className="flex items-center gap-2.5">
                 <ShoppingBag className="h-5 w-5" />
                 <span className="text-sm font-bold">
-                  {totalQty} {totalQty === 1 ? 'item' : 'items'} · {tableLabel}
+                  {totalQty} {totalQty === 1 ? 'item' : 'items'} · {activeOrderLabel}
                 </span>
               </div>
               <span className="text-base font-extrabold tabular-nums">
@@ -732,7 +774,7 @@ export const GuestPage: React.FC = () => {
             <div className="flex items-center justify-between border-b border-stone-200 px-5 py-4">
               <div>
                 <h2 className="text-base font-bold text-zinc-900">
-                  {tableLabel} Order Summary
+                  {activeOrderLabel} Order Summary
                 </h2>
                 <p className="text-xs text-stone-500">
                   Order goes to POS as &ldquo;Pending Payment&rdquo;
@@ -795,6 +837,60 @@ export const GuestPage: React.FC = () => {
                   </div>
                 );
               })}
+
+              <div className="grid grid-cols-2 gap-2 rounded-xl bg-stone-100 p-1">
+                <button
+                  type="button"
+                  onClick={() => setOrderType('dine_in')}
+                  className={`rounded-lg py-2 text-xs font-bold transition ${
+                    orderType === 'dine_in'
+                      ? 'bg-white text-[#C2410C] shadow-xs'
+                      : 'text-stone-600 hover:text-zinc-900'
+                  }`}
+                >
+                  Dine-In ({dineInTableLabel})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOrderType('takeaway')}
+                  className={`rounded-lg py-2 text-xs font-bold transition ${
+                    orderType === 'takeaway'
+                      ? 'bg-white text-[#C2410C] shadow-xs'
+                      : 'text-stone-600 hover:text-zinc-900'
+                  }`}
+                >
+                  Takeaway (No Table)
+                </button>
+              </div>
+
+              <div className="space-y-2 rounded-xl border border-stone-200 bg-stone-50/70 p-3">
+                <p className="text-[11px] font-bold tracking-wide text-stone-600 uppercase">
+                  Your Details <span className="text-red-600">*</span>
+                </p>
+                <input
+                  type="text"
+                  value={customerName}
+                  onChange={(e) => {
+                    setCustomerName(e.target.value);
+                    if (placeError) setPlaceError(null);
+                  }}
+                  placeholder="Your full name *"
+                  aria-label="Your name"
+                  className="h-10 w-full rounded-xl border border-stone-200 bg-white px-3 text-sm outline-none focus:border-[#C2410C]"
+                />
+                <input
+                  type="tel"
+                  inputMode="tel"
+                  value={customerPhone}
+                  onChange={(e) => {
+                    setCustomerPhone(e.target.value);
+                    if (placeError) setPlaceError(null);
+                  }}
+                  placeholder="Phone number (10 digits) *"
+                  aria-label="Your phone number"
+                  className="h-10 w-full rounded-xl border border-stone-200 bg-white px-3 text-sm tabular-nums outline-none focus:border-[#C2410C]"
+                />
+              </div>
 
               <input
                 type="text"

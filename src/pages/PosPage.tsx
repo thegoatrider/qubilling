@@ -38,6 +38,7 @@ import {
 import type { LocalKotTicket } from '../lib/kot-router';
 import { directPrinter } from '../lib/directPrinter';
 import { renderStructuredJobToAscii, type StructuredPrintJobData } from '../lib/escpos';
+import { applyPrintPageCssVars, resolveActiveFallbackSpec } from '../lib/printerProfiles';
 import { buildKotPrintJob, buildReceiptPrintJob } from '../lib/printJobBuilders';
 import { triggerHaptic } from '../lib/haptics';
 import { playKotPrintSound } from '../lib/soundEffects';
@@ -258,6 +259,10 @@ export const PosPage: React.FC = () => {
   // Per-slot local draft edits (preserved when switching between tables/takeaway)
   const [draftCartsBySlot, setDraftCartsBySlot] = useState<Record<string, CartLine[]>>({});
   const [draftNotesBySlot, setDraftNotesBySlot] = useState<Record<string, string>>({});
+  const [draftCustomersBySlot, setDraftCustomersBySlot] = useState<
+    Record<string, { name: string; phone: string }>
+  >({});
+  const [customerError, setCustomerError] = useState('');
 
   // Discount state
   const [showDiscount, setShowDiscount] = useState(false);
@@ -341,6 +346,30 @@ export const PosPage: React.FC = () => {
       ? draftNotesBySlot[activeSlotKey]
       : activeOpenOrder?.specialInstructions || '';
 
+  const customerName =
+    draftCustomersBySlot[activeSlotKey]?.name !== undefined
+      ? draftCustomersBySlot[activeSlotKey].name
+      : activeOpenOrder?.customerName || '';
+
+  const customerPhone =
+    draftCustomersBySlot[activeSlotKey]?.phone !== undefined
+      ? draftCustomersBySlot[activeSlotKey].phone
+      : activeOpenOrder?.customerPhone || '';
+
+  const setActiveCustomer = (patch: Partial<{ name: string; phone: string }>) => {
+    setCustomerError('');
+    setDraftCustomersBySlot((prev) => {
+      const current = prev[activeSlotKey] ?? {
+        name: activeOpenOrder?.customerName || '',
+        phone: activeOpenOrder?.customerPhone || '',
+      };
+      return {
+        ...prev,
+        [activeSlotKey]: { ...current, ...patch },
+      };
+    });
+  };
+
   const setActiveCart = (updater: (prev: CartLine[]) => CartLine[]) => {
     setDraftCartsBySlot((prevMap) => {
       const base =
@@ -374,6 +403,12 @@ export const PosPage: React.FC = () => {
       delete next[slotKey];
       return next;
     });
+    setDraftCustomersBySlot((prev) => {
+      const next = { ...prev };
+      delete next[slotKey];
+      return next;
+    });
+    setCustomerError('');
   };
 
   const pendingGuestOrders = useMemo(
@@ -596,18 +631,41 @@ export const PosPage: React.FC = () => {
     }
 
     // Browser / OS printer fallback: print directly via hidden #thermal-print-area without opening preview modal
+    const fallbackSpec = resolveActiveFallbackSpec(state.printer);
+    applyPrintPageCssVars(fallbackSpec);
     const combinedAscii = jobs
-      .map((j) => renderStructuredJobToAscii(j, state.printer.paperWidth))
-      .join('\n\n--------------------------------\n\n');
+      .map((j) =>
+        renderStructuredJobToAscii(j, fallbackSpec.columns, {
+          dpi: fallbackSpec.dpi,
+          technology: fallbackSpec.technology,
+        })
+      )
+      .join(`\n\n${'-'.repeat(fallbackSpec.columns)}\n\n`);
     setDirectPrintAscii(combinedAscii);
     setTimeout(() => {
       window.print();
     }, 60);
   };
 
+  const validateCustomerInfo = (): boolean => {
+    const cleanName = customerName.trim();
+    const phoneDigits = customerPhone.replace(/\D/g, '');
+    if (!cleanName) {
+      setCustomerError('Customer name is required before sending KOT or completing the bill.');
+      return false;
+    }
+    if (phoneDigits.length < 10) {
+      setCustomerError('Valid 10-digit customer phone number is required.');
+      return false;
+    }
+    setCustomerError('');
+    return true;
+  };
+
   // Save Bill -> saves/updates the single open bill for this table/takeaway & prints KOT(s) directly
   const handleSaveBill = async () => {
     if (!canBill || cart.length === 0) return;
+    if (!validateCustomerInfo()) return;
 
     triggerHaptic('success');
     playKotPrintSound();
@@ -616,6 +674,8 @@ export const PosPage: React.FC = () => {
       slotKey: activeSlotKey,
       orderType,
       tableNumber: orderType === 'dine_in' ? selectedTable : undefined,
+      customerName: customerName.trim(),
+      customerPhone: customerPhone.trim(),
       items: cart,
       discount: activeDiscount,
       specialInstructions: orderNote,
@@ -639,6 +699,7 @@ export const PosPage: React.FC = () => {
   // Complete Order -> does NOT print KOT; consolidates & prints GST Bill directly and closes table/takeaway
   const handleCompleteOrder = async () => {
     if (!canBill || !rolePermissions.canSettlePayments || cart.length === 0) return;
+    if (!validateCustomerInfo()) return;
     if (activeDiscount && !discountReason.trim()) {
       setDiscountError('Please enter a discount reason.');
       return;
@@ -662,6 +723,8 @@ export const PosPage: React.FC = () => {
       slotKey: activeSlotKey,
       orderType,
       tableNumber: orderType === 'dine_in' ? selectedTable : undefined,
+      customerName: customerName.trim(),
+      customerPhone: customerPhone.trim(),
       items: cart,
       discount: activeDiscount,
       tipPaise,
@@ -985,8 +1048,42 @@ export const PosPage: React.FC = () => {
         )}
       </div>
 
-      {/* Discount + Totals + Payment + Save Bill / Complete Order Footer */}
+      {/* Customer + Discount + Totals + Payment + Save Bill / Complete Order Footer */}
       <div className="border-t border-stone-200 bg-stone-50/70 p-4">
+        {/* Mandatory Customer Name & Phone */}
+        <div className="mb-3 rounded-xl border border-stone-200 bg-white p-2.5">
+          <div className="mb-1.5 flex items-center justify-between">
+            <span className="text-[11px] font-bold tracking-wide text-stone-600 uppercase">
+              Customer Details <span className="text-red-600">*</span>
+            </span>
+            <span className="text-[10px] font-medium text-stone-400">
+              Required for KOT &amp; Bill
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <input
+              type="text"
+              value={customerName}
+              onChange={(e) => setActiveCustomer({ name: e.target.value })}
+              placeholder="Customer name *"
+              aria-label="Customer name"
+              className="h-9 min-w-0 rounded-lg border border-stone-200 bg-stone-50/60 px-2.5 text-xs font-medium text-zinc-900 outline-none focus:border-[#C2410C] focus:bg-white"
+            />
+            <input
+              type="tel"
+              inputMode="tel"
+              value={customerPhone}
+              onChange={(e) => setActiveCustomer({ phone: e.target.value })}
+              placeholder="Phone (10 digits) *"
+              aria-label="Customer phone number"
+              className="h-9 min-w-0 rounded-lg border border-stone-200 bg-stone-50/60 px-2.5 text-xs font-medium text-zinc-900 tabular-nums outline-none focus:border-[#C2410C] focus:bg-white"
+            />
+          </div>
+          {customerError && (
+            <p className="mt-1.5 text-[11px] font-semibold text-red-600">{customerError}</p>
+          )}
+        </div>
+
         {/* Discount Toggle & Editor */}
         {rolePermissions.canApplyDiscounts && (
         <div className="mb-3">
@@ -1614,6 +1711,12 @@ export const PosPage: React.FC = () => {
                           {order.orderNumber}
                         </span>
                       </div>
+                      {(order.customerName || order.customerPhone) && (
+                        <p className="mt-1 truncate text-xs font-semibold text-zinc-700 tabular-nums">
+                          {order.customerName || 'Guest'}
+                          {order.customerPhone ? ` · ${order.customerPhone}` : ''}
+                        </p>
+                      )}
                       <p className="mt-1 truncate text-xs text-stone-600">
                         {order.items.map((i) => `${i.quantity}x ${i.name}`).join(', ')}
                       </p>
@@ -2089,7 +2192,7 @@ export const PosPage: React.FC = () => {
         </pre>
       )}
 
-      {/* 58mm Thermal Preview Modal (only shown when explicitly opened via View) */}
+      {/* Receipt / KOT Preview Modal (only shown when explicitly opened via View) */}
       {printPreview && (
         <ThermalPrintModal
           restaurant={state.restaurant}

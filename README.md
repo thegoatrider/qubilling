@@ -18,17 +18,17 @@ A standalone, offline-first Progressive Web App (PWA) demonstrating our restaura
 1. Tap the restaurant name (**Saffron & Bean Bistro**) in the top-left header and type the **prospect's restaurant name**. Press Enter.
 2. Point out that the header, receipts, kitchen tickets, guest menu, and reports update instantaneously across all tabs.
 
-### 0:30 – 1:20 · Fast POS Billing, Save Bill (KOT) & Complete Order (58mm GST Bill)
+### 0:30 – 1:20 · Fast POS Billing, Save Bill (KOT) & Complete Order (GST Bill)
 1. Select **Table 4** (or **Takeaway**).
 2. Tap `+` on **Avocado Sourdough Toast** — the `+` immediately becomes an inline **`- 1 +`** stepper right on the menu card so staff can adjust quantities without touching the bill summary.
 3. Tap **Single-Origin Flat White** -> pick **Oat Milk (+₹60)** and **Extra Espresso Shot (+₹50)** -> **Add Item**.
-4. Tap **Save Bill**: saves Table 4 as an **Open Bill** (locking Table 4 so no duplicate order can be started until closed), sends station KOTs to `/kitchen`, and opens the **58mm KOT preview** to print for the kitchen.
+4. Tap **Save Bill**: saves Table 4 as an **Open Bill** (locking Table 4 so no duplicate order can be started until closed), sends station KOTs to `/kitchen`, and opens the **KOT preview** to print for the kitchen.
 5. Switch to another table, then return to **Table 4** (or tap it in the **Open Bills** strip) — the running bill reloads automatically. Tap `+` on **Classic Espresso Tiramisu** and tap **Save Bill** again to fire **only** the incremental Dessert KOT.
-6. Expand **Add Discount with Reason**, apply **10%** with reason **Regular guest**, flip **Service Chg 5%** optionally, select **Cash** (or **UPI / Card**), and tap **Complete Order**: closes Table 4 as **one single consolidated GST invoice** (`INV-YYMMDD-XXXX`, 15 chars ≤ 16-char GST rule) and opens the **58mm GST Bill** directly (no KOT printed), with strictly ASCII `"Rs."` formatting and `@media print` 58mm output.
+6. Expand **Add Discount with Reason**, apply **10%** with reason **Regular guest**, flip **Service Chg 5%** optionally, select **Cash** (or **UPI / Card**), and tap **Complete Order**: closes Table 4 as **one single consolidated GST invoice** (`INV-YYMMDD-XXXX`, 15 chars ≤ 16-char GST rule) and opens the **GST Bill** directly (no KOT printed), with strictly ASCII `"Rs."` formatting and `@media print` adaptive receipt output.
 
 ### 1:20 – 2:00 · Multi-Station Kitchen Display (Live Sync)
 1. Switch to (or glance at) the `/kitchen` tab.
-2. Show how that single bill automatically split into **3 separate station tickets** across **Food Kitchen**, **Beverage Bar**, and **Dessert Pass**, each with a live ticking timer and 58mm KOT print preview button.
+2. Show how that single bill automatically split into **3 separate station tickets** across **Food Kitchen**, **Beverage Bar**, and **Dessert Pass**, each with a live ticking timer and KOT print preview button.
 3. Tap **Accept -> Start Preparing -> Mark Ready -> Mark Served** on the tickets.
 
 ### 2:00 – 2:35 · Guest QR Self-Ordering (`/guest?table=3`)
@@ -38,7 +38,7 @@ A standalone, offline-first Progressive Web App (PWA) demonstrating our restaura
 4. Tap **Paid -> Mark Paid & Fire KOTs**: invoice is generated, KOTs fire instantly to `/kitchen`, and the Guest page's live progress bar updates from *Pending Payment* to *Sent to Kitchen*.
 
 ### 2:35 – 3:00 · Daily Report + Airplane Mode Proof
-1. Open **Reports** (`/reports`) to show live Gross Sales, Taxable Net Sales, CGST/SGST totals, Payment Mode split (UPI/Card/Cash), Top Selling Items, and clickable 58mm invoice reprints.
+1. Open **Reports** (`/reports`) to show live Gross Sales, Taxable Net Sales, CGST/SGST totals, Payment Mode split (UPI/Card/Cash), Top Selling Items, and clickable invoice reprints.
 2. Turn on **Airplane Mode** (or DevTools Offline), reload the page, ring up another bill, and advance it in `/kitchen` — proving 100% offline resilience via Service Worker precaching + local persistence.
 3. Tap **Reset demo** in the header before the next pitch.
 
@@ -76,5 +76,5 @@ npm run preview      # Test production PWA & offline mode locally
 - Inventory, recipes, and stock deduction
 - Aggregator integrations (Swiggy / Zomato)
 - Online payment gateways (Razorpay / UPI intent callbacks)
-- Direct USB/Bluetooth ESC/POS binary hardware printing (browser `@media print` 58mm preview + ASCII copy used instead)
+- Direct USB/Bluetooth ESC/POS binary hardware printing (browser `@media print` adaptive preview + ASCII copy used instead)
 - Full automated unit/E2E test suite (replaced with `npm run check:tax` verification script)

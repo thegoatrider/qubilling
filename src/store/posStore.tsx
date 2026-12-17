@@ -162,6 +162,8 @@ export interface SaveOpenBillParams {
   slotKey: string;
   orderType: 'dine_in' | 'takeaway';
   tableNumber?: number;
+  customerName?: string;
+  customerPhone?: string;
   items: PosBillLineInput[];
   discount?: DiscountInput;
   tipPaise?: number;
@@ -173,6 +175,8 @@ export interface CompletePosOrderParams {
   slotKey: string;
   orderType: 'dine_in' | 'takeaway';
   tableNumber?: number;
+  customerName?: string;
+  customerPhone?: string;
   items: PosBillLineInput[];
   discount?: DiscountInput;
   tipPaise?: number;
@@ -198,6 +202,15 @@ export interface PosStoreContextValue {
   connectSerialPrinter: () => Promise<boolean>;
   disconnectHardwarePrinter: () => Promise<void>;
   togglePrinterCounter: (profileId: string, counter: PrinterCounter) => void;
+  setPrinterProfileSpec: (
+    profileId: string,
+    patch: {
+      modelId?: string;
+      paperWidth?: 32 | 40 | 48;
+      dpi?: 160 | 180 | 203;
+      technology?: 'thermal' | 'dot_matrix';
+    }
+  ) => void;
   reconnectPrinterProfile: (profileId: string) => Promise<boolean>;
   disconnectPrinterProfile: (profileId: string) => Promise<void>;
   removePrinterProfile: (profileId: string) => Promise<void>;
@@ -213,6 +226,7 @@ export interface PosStoreContextValue {
   updatePricingSettings: (patch: Partial<PricingSettings>) => void;
   updatePrinterSettings: (patch: Partial<PrinterSettings>) => void;
   addMenuItem: (item: Omit<MenuItem, 'id'>) => MenuItem;
+  setMenuItemGuestAvailability: (menuItemId: string, guestAvailable: boolean) => void;
   deleteMenuItem: (menuItemId: string) => void;
   clearMenu: () => void;
   loadMenuItems: (items: Array<Omit<MenuItem, 'id'> & { id?: string }>, mode: 'replace' | 'append') => number;
@@ -550,6 +564,21 @@ export const PosStoreProvider: React.FC<{
     []
   );
 
+  const setPrinterProfileSpec = useCallback(
+    (
+      profileId: string,
+      patch: {
+        modelId?: string;
+        paperWidth?: 32 | 40 | 48;
+        dpi?: 160 | 180 | 203;
+        technology?: 'thermal' | 'dot_matrix';
+      }
+    ) => {
+      multiPrinter.setProfileSpec(profileId, patch);
+    },
+    []
+  );
+
   const reconnectPrinterProfile = useCallback(
     (profileId: string) => multiPrinter.reconnectProfile(profileId),
     []
@@ -569,12 +598,16 @@ export const PosStoreProvider: React.FC<{
     (profileId: string, job: StructuredPrintJobData) =>
       multiPrinter.printTestSlip(profileId, job, {
         paperWidth: state.printer.paperWidth,
+        dpi: state.printer.printerDpi,
+        technology: state.printer.printerTechnology,
         cut: state.printer.autoCut,
         buzzer: state.printer.kotBuzzer,
         kickDrawer: state.printer.cashDrawerKick,
       }),
     [
       state.printer.paperWidth,
+      state.printer.printerDpi,
+      state.printer.printerTechnology,
       state.printer.autoCut,
       state.printer.kotBuzzer,
       state.printer.cashDrawerKick,
@@ -585,12 +618,16 @@ export const PosStoreProvider: React.FC<{
     (jobs: StructuredPrintJobData[]) =>
       multiPrinter.printJobsToCounters(jobs, {
         paperWidth: state.printer.paperWidth,
+        dpi: state.printer.printerDpi,
+        technology: state.printer.printerTechnology,
         cut: state.printer.autoCut,
         buzzer: state.printer.kotBuzzer,
         kickDrawer: state.printer.cashDrawerKick,
       }),
     [
       state.printer.paperWidth,
+      state.printer.printerDpi,
+      state.printer.printerTechnology,
       state.printer.autoCut,
       state.printer.kotBuzzer,
       state.printer.cashDrawerKick,
@@ -815,6 +852,30 @@ export const PosStoreProvider: React.FC<{
       });
       runCloudWrite(() => syncMenuItemUpsertToSupabase(scope, created, 0));
       return created;
+    },
+    [commit, runCloudWrite, scope]
+  );
+
+  const setMenuItemGuestAvailability = useCallback(
+    (menuItemId: string, guestAvailable: boolean) => {
+      const updated = commit((prev) => {
+        let target: { item: MenuItem; idx: number } | null = null;
+        const nextMenu = prev.menu.map((m, idx) => {
+          if (m.id === menuItemId) {
+            const nextItem: MenuItem = { ...m, guestAvailable };
+            target = { item: nextItem, idx };
+            return nextItem;
+          }
+          return m;
+        });
+        return {
+          next: { ...prev, menu: nextMenu },
+          result: target as { item: MenuItem; idx: number } | null,
+        };
+      });
+      if (updated) {
+        runCloudWrite(() => syncMenuItemUpsertToSupabase(scope, updated.item, updated.idx));
+      }
     },
     [commit, runCloudWrite, scope]
   );
@@ -1138,6 +1199,8 @@ export const PosStoreProvider: React.FC<{
           orderType: params.orderType,
           tableNumber: params.orderType === 'dine_in' ? params.tableNumber ?? 1 : undefined,
           tableLabel,
+          customerName: params.customerName?.trim() || existing?.customerName,
+          customerPhone: params.customerPhone?.trim() || existing?.customerPhone,
           baseStatus: 'held',
           items: updatedLineItems,
           subtotalPaise: bill.subtotalPaise,
@@ -1258,6 +1321,8 @@ export const PosStoreProvider: React.FC<{
           orderType: params.orderType,
           tableNumber: params.orderType === 'dine_in' ? params.tableNumber ?? 1 : undefined,
           tableLabel,
+          customerName: params.customerName?.trim() || existing?.customerName,
+          customerPhone: params.customerPhone?.trim() || existing?.customerPhone,
           baseStatus: 'paid',
           items: bill.lineItems.map((line, idx) => ({
             ...line,
@@ -1685,6 +1750,7 @@ export const PosStoreProvider: React.FC<{
         connectSerialPrinter,
         disconnectHardwarePrinter,
         togglePrinterCounter,
+        setPrinterProfileSpec,
         reconnectPrinterProfile,
         disconnectPrinterProfile,
         removePrinterProfile,
@@ -1695,6 +1761,7 @@ export const PosStoreProvider: React.FC<{
         updatePricingSettings,
         updatePrinterSettings,
         addMenuItem,
+        setMenuItemGuestAvailability,
         deleteMenuItem,
         clearMenu,
         loadMenuItems,

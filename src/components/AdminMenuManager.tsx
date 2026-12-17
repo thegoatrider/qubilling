@@ -81,6 +81,7 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({ onNotify }) 
   const {
     state,
     addMenuItem,
+    setMenuItemGuestAvailability,
     deleteMenuItem,
     clearMenu,
     loadMenuItems,
@@ -679,6 +680,11 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({ onNotify }) 
                       {item.modifiers.length} add-on{item.modifiers.length > 1 ? 's' : ''}
                     </span>
                   )}
+                  {item.guestAvailable === false && (
+                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                      Hidden from Guest QR
+                    </span>
+                  )}
                 </div>
                 {item.description && (
                   <p className="mt-0.5 truncate text-xs text-stone-500">
@@ -687,7 +693,32 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({ onNotify }) 
                 )}
               </div>
 
-              <div className="flex shrink-0 items-center gap-3">
+              <div className="flex shrink-0 items-center gap-2.5">
+                <label
+                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-bold transition select-none ${
+                    item.guestAvailable === false
+                      ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                      : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                  }`}
+                  title="Toggle visibility on Guest QR menu only (always visible on POS & Kitchen)"
+                >
+                  <input
+                    type="checkbox"
+                    checked={item.guestAvailable === false}
+                    onChange={(e) => {
+                      const makeUnavailable = e.target.checked;
+                      setMenuItemGuestAvailability(item.id, !makeUnavailable);
+                      onNotify(
+                        makeUnavailable
+                          ? `"${item.name}" marked unavailable on Guest QR menu`
+                          : `"${item.name}" is now available on Guest QR menu`
+                      );
+                    }}
+                    className="h-3.5 w-3.5 accent-amber-600"
+                  />
+                  <span>{item.guestAvailable === false ? 'QR Unavailable' : 'Mark Unavailable'}</span>
+                </label>
+
                 <div className="text-right tabular-nums">
                   <span className="text-sm font-extrabold text-zinc-900">
                     {formatPaiseInr(item.pricePaise, true)}

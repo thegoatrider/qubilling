@@ -11,6 +11,13 @@ import {
 import { usePosStore } from '../store/posStore';
 import { directPrinter } from '../lib/directPrinter';
 import { PRINTER_COUNTER_OPTIONS } from '../lib/multiPrinter';
+import {
+  SUPPORTED_PRINTER_CATALOG,
+  formatPrinterSizeAndResolution,
+  getDefaultSpecForColumns,
+  type PrinterColumns,
+  type PrinterDpi,
+} from '../lib/printerProfiles';
 import { buildTestSlipPrintJob } from '../lib/printJobBuilders';
 import { NativeBluetoothPickerModal, ThermalPrintModal } from './ThermalPrintModal';
 
@@ -30,6 +37,7 @@ export const PrinterManagerPanel: React.FC<PrinterManagerPanelProps> = ({
     connectUsbPrinter,
     connectBluetoothPrinter,
     togglePrinterCounter,
+    setPrinterProfileSpec,
     reconnectPrinterProfile,
     disconnectPrinterProfile,
     removePrinterProfile,
@@ -192,6 +200,9 @@ export const PrinterManagerPanel: React.FC<PrinterManagerPanelProps> = ({
                         {profile.connected ? 'Connected' : 'Saved (offline / standby)'}
                       </span>
                     </p>
+                    <p className="text-[10px] font-medium text-stone-500">
+                      {formatPrinterSizeAndResolution(profile.resolvedSpec)}
+                    </p>
                   </div>
                 </div>
 
@@ -250,7 +261,66 @@ export const PrinterManagerPanel: React.FC<PrinterManagerPanelProps> = ({
                 </div>
               </div>
 
-              <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-stone-200/70 pt-2.5">
+              <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-stone-200/70 pt-2.5">
+                <label className="text-[11px] font-semibold text-stone-500">
+                  Printer Model:
+                  <select
+                    value={profile.modelId || profile.resolvedSpec.id}
+                    onChange={(e) => {
+                      setPrinterProfileSpec(profile.id, { modelId: e.target.value });
+                      notify('Printer model & resolution updated');
+                    }}
+                    className="ml-1.5 rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] font-semibold text-zinc-800"
+                  >
+                    <option value="generic_80mm">Generic 80mm Thermal (48 cols · 203 DPI)</option>
+                    <option value="generic_2inch">Generic 2-inch Thermal (32 cols · 203 DPI)</option>
+                    <option value="generic_76mm">Generic 76mm Dot-Matrix (40 cols · 160 DPI)</option>
+                    {SUPPORTED_PRINTER_CATALOG.map((spec) => (
+                      <option key={spec.id} value={spec.id}>
+                        {spec.brand} {spec.model} ({spec.paperLabel} · {spec.dpi} DPI)
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="text-[11px] font-semibold text-stone-500">
+                  Size:
+                  <select
+                    value={profile.resolvedSpec.columns}
+                    onChange={(e) => {
+                      const cols = Number(e.target.value) as PrinterColumns;
+                      const def = getDefaultSpecForColumns(cols);
+                      setPrinterProfileSpec(profile.id, {
+                        paperWidth: cols,
+                        dpi: def.dpi,
+                        technology: def.technology,
+                      });
+                    }}
+                    className="ml-1 rounded-lg border border-stone-200 bg-white px-1.5 py-1 text-[11px] font-semibold text-zinc-800"
+                  >
+                    <option value={48}>80mm (48 cols)</option>
+                    <option value={40}>76mm (40 cols)</option>
+                    <option value={32}>2-inch (32 cols)</option>
+                  </select>
+                </label>
+                <label className="text-[11px] font-semibold text-stone-500">
+                  DPI:
+                  <select
+                    value={profile.resolvedSpec.dpi}
+                    onChange={(e) =>
+                      setPrinterProfileSpec(profile.id, {
+                        dpi: Number(e.target.value) as PrinterDpi,
+                      })
+                    }
+                    className="ml-1 rounded-lg border border-stone-200 bg-white px-1.5 py-1 text-[11px] font-semibold text-zinc-800"
+                  >
+                    <option value={203}>203 DPI</option>
+                    <option value={180}>180 DPI</option>
+                    <option value={160}>160 DPI (Impact)</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-stone-200/70 pt-2">
                 <span className="mr-1 text-[11px] font-semibold text-stone-500">
                   Assigned Counters:
                 </span>
@@ -287,31 +357,96 @@ export const PrinterManagerPanel: React.FC<PrinterManagerPanelProps> = ({
         </div>
       )}
 
-      {/* Paper Size & Hardware Toggles */}
+      {/* Paper Size, Resolution & Hardware Toggles */}
       <div className="space-y-3 border-t border-stone-100 pt-4">
         <div>
-          <p className="mb-1.5 text-xs font-semibold text-stone-600">Paper Size</p>
-          <div className="grid grid-cols-2 gap-2">
+          <p className="mb-1.5 text-xs font-semibold text-stone-600">
+            Default Paper Size &amp; Printer Type
+          </p>
+          <div className="grid grid-cols-3 gap-2">
             {(
               [
-                { cols: 32 as const, label: '58mm (2-inch)' },
-                { cols: 48 as const, label: '80mm (3-inch)' },
+                {
+                  cols: 32 as const,
+                  dpi: 203 as const,
+                  tech: 'thermal' as const,
+                  modelId: 'generic_2inch',
+                  label: '2-inch Roll',
+                  sub: '32 cols · 203 DPI',
+                },
+                {
+                  cols: 40 as const,
+                  dpi: 160 as const,
+                  tech: 'dot_matrix' as const,
+                  modelId: 'generic_76mm',
+                  label: '76mm Impact',
+                  sub: '40 cols · 160 DPI',
+                },
+                {
+                  cols: 48 as const,
+                  dpi: 203 as const,
+                  tech: 'thermal' as const,
+                  modelId: 'generic_80mm',
+                  label: '80mm (3-inch)',
+                  sub: '48 cols · 203 DPI',
+                },
               ] as const
             ).map((opt) => (
               <button
                 key={opt.cols}
                 type="button"
                 onClick={() => {
-                  updatePrinterSettings({ paperWidth: opt.cols });
+                  updatePrinterSettings({
+                    paperWidth: opt.cols,
+                    printerDpi: opt.dpi,
+                    printerTechnology: opt.tech,
+                    printerModelId: opt.modelId,
+                  });
                   notify(`Paper size set to ${opt.label}`);
                 }}
-                className={`min-h-[40px] rounded-xl border px-3 text-xs font-bold transition ${
+                className={`min-h-[44px] rounded-xl border px-2 py-1.5 text-center transition ${
                   state.printer.paperWidth === opt.cols
                     ? 'border-[#C2410C] bg-orange-50/70 text-[#C2410C]'
                     : 'border-stone-200 bg-stone-50/50 text-zinc-800 hover:border-stone-300'
                 }`}
               >
-                {opt.label}
+                <span className="block text-xs font-bold">{opt.label}</span>
+                <span className="block text-[10px] font-medium opacity-75">{opt.sub}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <p className="mb-1.5 text-xs font-semibold text-stone-600">
+            Print Resolution (DPI)
+          </p>
+          <div className="grid grid-cols-3 gap-2">
+            {(
+              [
+                { dpi: 203 as const, label: '203 DPI', sub: 'Standard Thermal' },
+                { dpi: 180 as const, label: '180 DPI', sub: 'Epson Thermal' },
+                { dpi: 160 as const, label: '160 DPI', sub: 'Dot-Matrix' },
+              ] as const
+            ).map((res) => (
+              <button
+                key={res.dpi}
+                type="button"
+                onClick={() => {
+                  updatePrinterSettings({
+                    printerDpi: res.dpi,
+                    printerTechnology: res.dpi === 160 ? 'dot_matrix' : 'thermal',
+                  });
+                  notify(`Resolution set to ${res.label}`);
+                }}
+                className={`min-h-[40px] rounded-xl border px-2 py-1 text-center transition ${
+                  (state.printer.printerDpi ?? 203) === res.dpi
+                    ? 'border-[#C2410C] bg-orange-50/70 text-[#C2410C]'
+                    : 'border-stone-200 bg-stone-50/50 text-zinc-800 hover:border-stone-300'
+                }`}
+              >
+                <span className="block text-xs font-bold">{res.label}</span>
+                <span className="block text-[10px] font-medium opacity-75">{res.sub}</span>
               </button>
             ))}
           </div>

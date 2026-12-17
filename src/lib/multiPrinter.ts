@@ -8,6 +8,15 @@ import {
   type SavedPrinterMeta,
 } from './directPrinter';
 import type { StructuredPrintJobData } from './escpos';
+import {
+  detectPrinterSpec,
+  getDefaultSpecForColumns,
+  getPrinterSpecById,
+  type PrinterColumns,
+  type PrinterDpi,
+  type PrinterHardwareSpec,
+  type PrinterTechnology,
+} from './printerProfiles';
 
 export type PrinterCounter = 'pos' | 'food' | 'beverage' | 'dessert';
 
@@ -28,11 +37,16 @@ export interface StoredPrinterProfile {
   transport: Exclude<DirectTransport, null>;
   counters: PrinterCounter[];
   meta: SavedPrinterMeta;
+  modelId?: string;
+  paperWidth?: PrinterColumns;
+  dpi?: PrinterDpi;
+  technology?: PrinterTechnology;
 }
 
 export interface PrinterProfileView extends StoredPrinterProfile {
   connected: boolean;
   lastError: string | null;
+  resolvedSpec: PrinterHardwareSpec;
 }
 
 export interface MultiPrinterSnapshot {
@@ -161,15 +175,67 @@ class MultiPrinterManager {
     return mgr;
   }
 
+  private resolveProfileSpec(profile: StoredPrinterProfile): PrinterHardwareSpec {
+    const byId = getPrinterSpecById(profile.modelId);
+    const detected =
+      byId ??
+      detectPrinterSpec({
+        deviceName: profile.name,
+        transport: profile.transport,
+        usbVendorId: profile.meta.usbVendorId,
+      });
+
+    const columns = profile.paperWidth ?? detected.columns;
+    const technology = profile.technology ?? detected.technology;
+    const dpi = profile.dpi ?? detected.dpi;
+    const fallbackByCols = getDefaultSpecForColumns(columns, technology);
+
+    return {
+      ...detected,
+      columns,
+      paperSize: fallbackByCols.paperSize,
+      paperLabel: fallbackByCols.paperLabel,
+      dotsWidth: fallbackByCols.dotsWidth,
+      cssWidthMm: fallbackByCols.cssWidthMm,
+      printFontSizePx: fallbackByCols.printFontSizePx,
+      printLineHeight: fallbackByCols.printLineHeight,
+      dpi,
+      technology,
+    };
+  }
+
+  private buildProfileOptions(
+    profile: StoredPrinterProfile,
+    globalOptions: DirectPrintOptions
+  ): DirectPrintOptions {
+    const spec = this.resolveProfileSpec(profile);
+    return {
+      paperWidth: spec.columns,
+      dpi: spec.dpi,
+      technology: spec.technology,
+      twoColorRibbon: spec.supportsTwoColorRibbon,
+      feedLines: spec.feedLinesAfterPrint,
+      cut: spec.supportsAutoCut ? globalOptions.cut : false,
+      buzzer: spec.supportsBuzzer ? globalOptions.buzzer : false,
+      kickDrawer: spec.supportsCashDrawer ? globalOptions.kickDrawer : false,
+    };
+  }
+
   public getSnapshot(): MultiPrinterSnapshot {
     const baseState = directPrinter.getState();
     const views: PrinterProfileView[] = this.profiles.map((p) => {
       const st = this.states.get(p.id);
+      const resolvedSpec = this.resolveProfileSpec(p);
       return {
         ...p,
         name: st?.deviceName || p.name,
+        paperWidth: resolvedSpec.columns,
+        dpi: resolvedSpec.dpi,
+        technology: resolvedSpec.technology,
+        modelId: p.modelId || resolvedSpec.id,
         connected: Boolean(st?.connected),
         lastError: st?.lastError ?? null,
+        resolvedSpec,
       };
     });
 
@@ -257,12 +323,22 @@ class MultiPrinterManager {
       return this.getSnapshot().profiles.find((p) => p.id === tempId) ?? null;
     }
 
+    const detectedSpec = detectPrinterSpec({
+      deviceName: st.deviceName || st.savedPrinter.deviceName,
+      transport: st.savedPrinter.transport,
+      usbVendorId: st.savedPrinter.usbVendorId,
+    });
+
     const newProfile: StoredPrinterProfile = {
       id: tempId,
       name: st.deviceName || st.savedPrinter.deviceName,
       transport: st.savedPrinter.transport,
       counters: this.defaultCountersForNewPrinter(),
       meta: st.savedPrinter,
+      modelId: detectedSpec.id,
+      paperWidth: detectedSpec.columns,
+      dpi: detectedSpec.dpi,
+      technology: detectedSpec.technology,
     };
 
     this.profiles = [...this.profiles, newProfile];
@@ -293,6 +369,36 @@ class MultiPrinterManager {
 
   public async connectSerial(baudRate = 9600): Promise<PrinterProfileView | null> {
     return this.connectWithTempManager((mgr) => mgr.connectSerial(baudRate));
+  }
+
+  public setProfileSpec(
+    profileId: string,
+    patch: {
+      modelId?: string;
+      paperWidth?: PrinterColumns;
+      dpi?: PrinterDpi;
+      technology?: PrinterTechnology;
+    }
+  ): void {
+    this.profiles = this.profiles.map((p) => {
+      if (p.id !== profileId) return p;
+      const specFromModel = patch.modelId ? getPrinterSpecById(patch.modelId) : null;
+      if (specFromModel) {
+        return {
+          ...p,
+          modelId: specFromModel.id,
+          paperWidth: specFromModel.columns,
+          dpi: specFromModel.dpi,
+          technology: specFromModel.technology,
+        };
+      }
+      return {
+        ...p,
+        ...patch,
+      };
+    });
+    saveStoredProfiles(this.profiles);
+    this.emit();
   }
 
   public setProfileCounters(profileId: string, counters: PrinterCounter[]): void {
@@ -346,7 +452,8 @@ class MultiPrinterManager {
     options: DirectPrintOptions
   ): Promise<MultiPrintResult> {
     const mgr = this.managers.get(profileId);
-    if (!mgr) {
+    const profile = this.profiles.find((p) => p.id === profileId);
+    if (!mgr || !profile) {
       return {
         printed: false,
         printedDevices: [],
@@ -354,7 +461,8 @@ class MultiPrinterManager {
         error: 'Printer not found',
       };
     }
-    const res = await mgr.printJobs([job], options);
+    const profileOptions = this.buildProfileOptions(profile, options);
+    const res = await mgr.printJobs([job], profileOptions);
     return {
       printed: res.printed,
       deviceName: res.deviceName,
@@ -403,7 +511,8 @@ class MultiPrinterManager {
       for (const profile of primary) {
         const mgr = this.managers.get(profile.id);
         if (!mgr) continue;
-        const res = await mgr.printJobs([job], options);
+        const profileOptions = this.buildProfileOptions(profile, options);
+        const res = await mgr.printJobs([job], profileOptions);
         if (res.printed) {
           jobPrinted = true;
           anyPrinted = true;
@@ -421,7 +530,8 @@ class MultiPrinterManager {
         for (const profile of fallback) {
           const mgr = this.managers.get(profile.id);
           if (!mgr) continue;
-          const res = await mgr.printJobs([job], options);
+          const profileOptions = this.buildProfileOptions(profile, options);
+          const res = await mgr.printJobs([job], profileOptions);
           if (res.printed) {
             jobPrinted = true;
             anyPrinted = true;

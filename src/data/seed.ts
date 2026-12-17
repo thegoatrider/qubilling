@@ -17,6 +17,7 @@ export interface MenuItem {
   station: Station;
   isVeg: boolean;
   popular?: boolean;
+  guestAvailable?: boolean;
   modifiers?: ModifierOption[];
 }
 
@@ -27,7 +28,10 @@ export interface RestaurantProfile {
 }
 
 export interface PrinterSettings {
-  paperWidth: 32 | 48; // 32 cols (58mm) or 48 cols (80mm)
+  paperWidth: 32 | 40 | 48; // 32 cols (2-inch), 40 cols (76mm dot-matrix), or 48 cols (80mm)
+  printerDpi?: 160 | 180 | 203;
+  printerTechnology?: 'thermal' | 'dot_matrix';
+  printerModelId?: string;
   autoPrint: boolean;  // Auto-trigger OS print dialog fallback when no direct USB/Serial printer is paired
   autoCut: boolean;
   kotBuzzer: boolean;
@@ -56,6 +60,8 @@ export interface OrderRecord {
   orderType: 'dine_in' | 'takeaway';
   tableNumber?: number;
   tableLabel: string;
+  customerName?: string;
+  customerPhone?: string;
   baseStatus: 'payment_pending' | 'held' | 'paid' | 'cancelled';
   items: Array<{
     cartKey?: string;
@@ -137,13 +143,16 @@ export const DEFAULT_RESTAURANT: RestaurantProfile = {
 };
 
 export const DEFAULT_PRINTER_SETTINGS: PrinterSettings = {
-  paperWidth: 32,
+  paperWidth: 48,
+  printerDpi: 203,
+  printerTechnology: 'thermal',
+  printerModelId: 'generic_80mm',
   autoPrint: false,
   autoCut: true,
   kotBuzzer: true,
   cashDrawerKick: false,
   serialBaudRate: 9600,
-  receiptPrinterName: 'Counter Thermal 58mm (Direct USB)',
+  receiptPrinterName: 'Counter Thermal Printer (80mm)',
   foodPrinterName: 'Kitchen Hot Line Printer',
   beveragePrinterName: 'Espresso Bar Printer',
   dessertPrinterName: 'Dessert Pass Printer',

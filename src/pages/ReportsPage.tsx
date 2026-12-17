@@ -817,7 +817,7 @@ export const ReportsPage: React.FC = () => {
           <h2 className="text-sm font-bold text-zinc-900">
             GST Invoices — {report.bounds.label} ({report.orders.length})
           </h2>
-          <span className="text-xs text-stone-500">Tap any invoice to view/print 58mm receipt</span>
+          <span className="text-xs text-stone-500">Tap any invoice to view/print receipt</span>
         </div>
 
         {report.orders.length === 0 ? (
@@ -832,6 +832,7 @@ export const ReportsPage: React.FC = () => {
                   <th className="pb-2.5">Invoice #</th>
                   <th className="pb-2.5">Date &amp; Time</th>
                   <th className="pb-2.5">Table / Source</th>
+                  <th className="pb-2.5">Customer</th>
                   <th className="pb-2.5">Mode</th>
                   <th className="pb-2.5 text-right">GST</th>
                   <th className="pb-2.5 text-right">Total</th>
@@ -853,6 +854,22 @@ export const ReportsPage: React.FC = () => {
                         <span className="ml-1.5 rounded bg-orange-50 px-1.5 py-0.5 text-[10px] font-bold text-[#C2410C]">
                           Guest QR
                         </span>
+                      )}
+                    </td>
+                    <td className="py-3 pr-3 text-xs">
+                      {order.customerName || order.customerPhone ? (
+                        <div>
+                          <p className="font-semibold text-zinc-800">
+                            {order.customerName || '—'}
+                          </p>
+                          {order.customerPhone && (
+                            <p className="text-[11px] text-stone-500 tabular-nums">
+                              {order.customerPhone}
+                            </p>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-stone-400">—</span>
                       )}
                     </td>
                     <td className="py-3 pr-3">
@@ -950,6 +967,12 @@ export const ReportsPage: React.FC = () => {
                 <p className="text-xs text-stone-500">
                   {viewingOrder.tableLabel} · {formatDateTimeDDMMYYYY(viewingOrder.paidAt || viewingOrder.createdAt)}
                 </p>
+                {(viewingOrder.customerName || viewingOrder.customerPhone) && (
+                  <p className="mt-0.5 text-xs font-semibold text-zinc-700 tabular-nums">
+                    Customer: {viewingOrder.customerName || 'Guest'}
+                    {viewingOrder.customerPhone ? ` · ${viewingOrder.customerPhone}` : ''}
+                  </p>
+                )}
               </div>
               <button
                 type="button"

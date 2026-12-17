@@ -6,6 +6,7 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { BleClient } from '@capacitor-community/bluetooth-le';
 import { buildEscPosBytes, type StructuredPrintJobData } from './escpos';
+import type { PrinterColumns, PrinterDpi, PrinterTechnology } from './printerProfiles';
 
 // Minimal WebUSB, Web Bluetooth & WebSerial types (strict-TS safe)
 interface WebUsbEndpoint {
@@ -103,7 +104,7 @@ interface WebSerialNavigator {
   addEventListener(type: 'disconnect', listener: (ev: { target: WebSerialPort }) => void): void;
 }
 
-// Common GATT service UUIDs used by 58mm/80mm Bluetooth thermal printers
+// Common GATT service UUIDs used by 2-inch and 80mm Bluetooth thermal printers
 const BLE_THERMAL_PRINTER_SERVICES = [
   '000018f0-0000-1000-8000-00805f9b34fb',
   'e7810a71-73ae-499d-8c15-faa9aef0c3f2',
@@ -217,7 +218,11 @@ export interface DirectPrinterState {
 }
 
 export interface DirectPrintOptions {
-  paperWidth: 32 | 48;
+  paperWidth: PrinterColumns;
+  dpi?: PrinterDpi;
+  technology?: PrinterTechnology;
+  twoColorRibbon?: boolean;
+  feedLines?: number;
   cut?: boolean;
   buzzer?: boolean;
   kickDrawer?: boolean;
@@ -1456,10 +1461,14 @@ export class DirectThermalPrinterManager {
       }
       for (const job of jobs) {
         const bytes = buildEscPosBytes(job, options.paperWidth, {
-          // Many portable 58mm BLE printers lack cutters/buzzers and drop GATT on ESC B / GS V
+          // Many portable 2-inch BLE printers lack cutters/buzzers and drop GATT on ESC B / GS V
           cut: isBluetooth && options.paperWidth === 32 ? false : options.cut,
           buzzer: isBluetooth ? false : options.buzzer,
           kickDrawer: isBluetooth ? false : options.kickDrawer,
+          dpi: options.dpi,
+          technology: options.technology,
+          twoColorRibbon: options.twoColorRibbon,
+          feedLines: options.feedLines,
         });
         await this.writeRawBytes(bytes);
       }

@@ -1,10 +1,11 @@
 /**
  * Pure ASCII-Safe ESC/POS Receipt & KOT Ticket Formatter
- * Extracted from reference-logic/escpos.ts (pure formatting functions only).
- * Enforces 32-column 2-inch (58mm) ASCII-only formatting ("Rs." instead of ₹).
+ * Supports 32-column (2-inch), 40-column (76mm dot-matrix), and 48-column (80mm)
+ * ASCII-only formatting ("Rs." instead of ₹) with resolution & technology awareness.
  */
 
 import type { Station } from './pricing-tax-engine';
+import type { PrinterColumns, PrinterDpi, PrinterTechnology } from './printerProfiles';
 import { formatDateDDMMYYYY, formatTimeHHMM } from './dateTimeFormat';
 
 export interface StructuredPrintJobData {
@@ -46,27 +47,72 @@ export interface StructuredPrintJobData {
 
 export const ESC_POS_COMMANDS = {
   INIT: '\x1b\x40',                     // ESC @ (Initialize printer)
+  FONT_A: '\x1b\x4d\x00',               // ESC M 0 (Standard Font A)
+  LINE_SPACE_DEFAULT: '\x1b\x32',       // ESC 2 (Default 1/6-inch line spacing)
+  COLOR_BLACK: '\x1b\x72\x00',          // ESC r 0 (Black ribbon on two-color impact)
+  COLOR_RED: '\x1b\x72\x01',            // ESC r 1 (Red ribbon on two-color impact)
   KICK_DRAWER: '\x1b\x70\x00\x19\xfa',  // ESC p 0 25 250 (Cash drawer kick pulse)
   BUZZER_BEEP: '\x1b\x42\x02\x02',      // ESC B 2 2 (2 short kitchen beeps)
   CUT_FULL: '\x1d\x56\x00',             // GS V 0 (Full cut)
   CUT_PARTIAL: '\x1d\x56\x42\x00',      // GS V 'B' 0 (Feed + partial cut)
 } as const;
 
+export interface EscPosRenderMeta {
+  dpi?: PrinterDpi;
+  technology?: PrinterTechnology;
+}
+
 /**
  * Encodes a structured print job into raw ASCII-safe ESC/POS bytes ready for
- * WebUSB / WebSerial thermal printers (zero non-ASCII UTF-8 bytes).
+ * WebUSB / WebBluetooth / WebSerial printers (zero non-ASCII UTF-8 bytes).
  */
 export function buildEscPosBytes(
   job: StructuredPrintJobData,
-  width: 32 | 48 = 32,
+  width: PrinterColumns = 32,
   options?: {
     cut?: boolean;
     buzzer?: boolean;
     kickDrawer?: boolean;
+    dpi?: PrinterDpi;
+    technology?: PrinterTechnology;
+    twoColorRibbon?: boolean;
+    feedLines?: number;
   }
 ): Uint8Array {
-  const asciiBody = renderStructuredJobToAscii(job, width);
-  let payload = ESC_POS_COMMANDS.INIT + asciiBody + '\n\n\n\n';
+  const isDotMatrix = options?.technology === 'dot_matrix';
+  const asciiBody = renderStructuredJobToAscii(job, width, {
+    dpi: options?.dpi,
+    technology: options?.technology,
+  });
+
+  // For two-color dot-matrix kitchen printers (e.g. Epson TM-U220), highlight KOT alerts in red
+  let formattedBody = asciiBody;
+  if (isDotMatrix && options?.twoColorRibbon && job.type === 'kot_ticket') {
+    formattedBody = asciiBody
+      .split('\n')
+      .map((line) => {
+        if (
+          line.includes('REPRINT #') ||
+          line.startsWith('NOTE:') ||
+          line.trim().startsWith('* ')
+        ) {
+          return `${ESC_POS_COMMANDS.COLOR_RED}${line}${ESC_POS_COMMANDS.COLOR_BLACK}`;
+        }
+        return line;
+      })
+      .join('\n');
+  }
+
+  const feedCount = options?.feedLines ?? (isDotMatrix ? 6 : width === 48 ? 4 : 3);
+  const feedStr = '\n'.repeat(Math.max(2, feedCount));
+
+  let payload =
+    ESC_POS_COMMANDS.INIT +
+    ESC_POS_COMMANDS.FONT_A +
+    ESC_POS_COMMANDS.LINE_SPACE_DEFAULT +
+    (isDotMatrix && options?.twoColorRibbon ? ESC_POS_COMMANDS.COLOR_BLACK : '') +
+    formattedBody +
+    feedStr;
 
   if (options?.buzzer && job.type === 'kot_ticket') {
     payload += ESC_POS_COMMANDS.BUZZER_BEEP;
@@ -125,11 +171,13 @@ function formatRs(paise: number): string {
 }
 
 /**
- * Renders structured print job data into strictly ASCII-safe 32-col (58mm) plain text.
+ * Renders structured print job data into strictly ASCII-safe 32-col (2-inch),
+ * 40-col (76mm dot-matrix), or 48-col (80mm) plain text.
  */
 export function renderStructuredJobToAscii(
   job: StructuredPrintJobData,
-  width: 32 | 48 = 32
+  width: PrinterColumns = 32,
+  meta?: EscPosRenderMeta
 ): string {
   const separator = '-'.repeat(width);
   const doubleSeparator = '='.repeat(width);
@@ -138,6 +186,12 @@ export function renderStructuredJobToAscii(
   const restAddr = job.restaurantAddress || 'Indiranagar, Bengaluru';
   const dateStr = formatDateDDMMYYYY(job.createdAt);
   const timeStr = formatTimeHHMM(job.createdAt);
+  const sizeLabel = width === 48 ? '80mm' : width === 40 ? '76mm' : '2-inch';
+  const dpiLabel = meta?.dpi ?? (width === 40 ? 160 : 203);
+  const techLabel =
+    (meta?.technology ?? (width === 40 ? 'dot_matrix' : 'thermal')) === 'dot_matrix'
+      ? 'Impact'
+      : 'Thermal';
 
   if (job.type === 'test_slip') {
     lines.push(doubleSeparator);
@@ -145,7 +199,8 @@ export function renderStructuredJobToAscii(
     lines.push(centerLine(restName, width));
     lines.push(separator);
     lines.push(twoColumnLine('Printer:', (job.printerName || 'OS Default').slice(0, width - 9), width));
-    lines.push(twoColumnLine('Width:', `${width} Cols (${width === 32 ? '58mm' : '80mm'})`, width));
+    lines.push(twoColumnLine('Size:', `${width} Cols (${sizeLabel})`, width));
+    lines.push(twoColumnLine('Res:', `${dpiLabel} DPI ${techLabel}`, width));
     lines.push(twoColumnLine('Status:', 'ONLINE & READY', width));
     lines.push(twoColumnLine('Tested:', `${dateStr} ${timeStr}`, width));
     lines.push(separator);
@@ -193,7 +248,7 @@ export function renderStructuredJobToAscii(
     return lines.join('\n');
   }
 
-  // Customer Tax Invoice / 58mm Receipt
+  // Customer Tax Invoice / Receipt
   lines.push(centerLine(restName, width));
   lines.push(centerLine(restAddr, width));
   if (job.gstin) {

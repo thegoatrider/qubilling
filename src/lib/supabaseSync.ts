@@ -43,6 +43,31 @@ function getScopeFilterColumn(scope: TenantScope): { column: 'outlet_id' | 'owne
 }
 
 function toOrderRow(scope: TenantScope, o: OrderRecord) {
+  const serializedItems =
+    o.items.length > 0 &&
+    ((o.paymentMode === 'split' && o.splitPayments?.length) ||
+      o.customerName ||
+      o.customerPhone)
+      ? o.items.map((item, idx) =>
+          idx === 0
+            ? {
+                ...item,
+                ...(o.paymentMode === 'split' && o.splitPayments?.length
+                  ? { _splitPayments: o.splitPayments }
+                  : {}),
+                ...(o.customerName || o.customerPhone
+                  ? {
+                      _customer: {
+                        name: o.customerName || '',
+                        phone: o.customerPhone || '',
+                      },
+                    }
+                  : {}),
+              }
+            : item
+        )
+      : o.items;
+
   return {
     id: o.id,
     ...scopeColumns(scope),
@@ -54,12 +79,7 @@ function toOrderRow(scope: TenantScope, o: OrderRecord) {
     table_number: o.tableNumber ?? null,
     table_label: o.tableLabel,
     base_status: o.baseStatus,
-    items:
-      o.paymentMode === 'split' && o.splitPayments?.length && o.items.length > 0
-        ? o.items.map((item, idx) =>
-            idx === 0 ? { ...item, _splitPayments: o.splitPayments } : item
-          )
-        : o.items,
+    items: serializedItems,
     subtotal_paise: o.subtotalPaise,
     discount_paise: o.discountPaise,
     discount_reason: o.discountReason ?? null,
@@ -87,15 +107,29 @@ function toOrderRow(scope: TenantScope, o: OrderRecord) {
 function fromOrderRow(r: Record<string, unknown>): OrderRecord {
   const rawItems = Array.isArray(r.items) ? (r.items as Array<Record<string, unknown>>) : [];
   let splitPayments: SplitPaymentLeg[] | undefined;
+  let metaCustomer: { name?: string; phone?: string } | undefined;
   const cleanedItems = rawItems.map((item, idx) => {
-    if (idx === 0 && item && Array.isArray(item._splitPayments)) {
-      splitPayments = item._splitPayments as SplitPaymentLeg[];
+    if (idx === 0 && item && (Array.isArray(item._splitPayments) || item._customer)) {
       const rest = { ...item };
-      delete rest._splitPayments;
+      if (Array.isArray(item._splitPayments)) {
+        splitPayments = item._splitPayments as SplitPaymentLeg[];
+        delete rest._splitPayments;
+      }
+      if (item._customer && typeof item._customer === 'object') {
+        metaCustomer = item._customer as { name?: string; phone?: string };
+        delete rest._customer;
+      }
       return rest;
     }
     return item;
   }) as OrderRecord['items'];
+
+  const customerName =
+    (r.customer_name ? String(r.customer_name) : '') ||
+    (metaCustomer?.name ? String(metaCustomer.name) : '');
+  const customerPhone =
+    (r.customer_phone ? String(r.customer_phone) : '') ||
+    (metaCustomer?.phone ? String(metaCustomer.phone) : '');
 
   return {
     id: String(r.id),
@@ -106,6 +140,8 @@ function fromOrderRow(r: Record<string, unknown>): OrderRecord {
     orderType: (r.order_type as 'dine_in' | 'takeaway') || 'dine_in',
     tableNumber: r.table_number != null ? Number(r.table_number) : undefined,
     tableLabel: String(r.table_label),
+    customerName: customerName || undefined,
+    customerPhone: customerPhone || undefined,
     baseStatus: r.base_status as OrderRecord['baseStatus'],
     items: cleanedItems,
     subtotalPaise: Number(r.subtotal_paise || 0),
@@ -177,7 +213,19 @@ function fromKotRow(r: Record<string, unknown>): LocalKotTicket {
   };
 }
 
+const GUEST_UNAVAILABLE_META = '__meta_guest_unavailable';
+
 function toMenuRow(scope: TenantScope, item: MenuItem, idx: number) {
+  const baseModifiers = (item.modifiers ?? []).filter(
+    (m) => m.name !== GUEST_UNAVAILABLE_META
+  );
+  const serializedModifiers =
+    item.guestAvailable === false
+      ? [...baseModifiers, { name: GUEST_UNAVAILABLE_META, pricePaise: 0 }]
+      : baseModifiers.length > 0
+      ? baseModifiers
+      : null;
+
   return {
     id: item.id,
     ...scopeColumns(scope),
@@ -189,12 +237,22 @@ function toMenuRow(scope: TenantScope, item: MenuItem, idx: number) {
     station: item.station,
     is_veg: item.isVeg,
     popular: Boolean(item.popular),
-    modifiers: item.modifiers ?? null,
+    modifiers: serializedModifiers,
     sort_order: idx,
   };
 }
 
 function fromMenuRow(r: Record<string, unknown>): MenuItem {
+  const rawModifiers = Array.isArray(r.modifiers)
+    ? (r.modifiers as NonNullable<MenuItem['modifiers']>)
+    : undefined;
+  const hasMetaUnavailable = Boolean(
+    rawModifiers?.some((m) => m.name === GUEST_UNAVAILABLE_META)
+  );
+  const cleanedModifiers = rawModifiers?.filter(
+    (m) => m.name !== GUEST_UNAVAILABLE_META
+  );
+
   return {
     id: String(r.id),
     name: String(r.name),
@@ -205,7 +263,9 @@ function fromMenuRow(r: Record<string, unknown>): MenuItem {
     station: r.station as Station,
     isVeg: Boolean(r.is_veg),
     popular: Boolean(r.popular),
-    modifiers: Array.isArray(r.modifiers) ? (r.modifiers as MenuItem['modifiers']) : undefined,
+    guestAvailable:
+      r.guest_available !== undefined ? Boolean(r.guest_available) : !hasMetaUnavailable,
+    modifiers: cleanedModifiers && cleanedModifiers.length > 0 ? cleanedModifiers : undefined,
   };
 }
 
@@ -416,7 +476,9 @@ export async function fetchFullStateFromSupabase(
       ...printerPatch,
     },
     tables,
-    menu: (menuRes.data || []).map((r) => fromMenuRow(r as Record<string, unknown>)),
+    menu: (menuRes.data || [])
+      .map((r) => fromMenuRow(r as Record<string, unknown>))
+      .filter((item) => item.guestAvailable !== false),
     stockVariables: parseStockVariablesFromRows(
       (invRes.data || []) as Record<string, unknown>[]
     ),
@@ -851,7 +913,9 @@ export async function fetchGuestRestaurantData(
       serviceChargeEnabled: Boolean(s.service_charge_enabled),
     },
     tables: normalizeTables(rawPrinterObj._tables),
-    menu: (menuRes.data || []).map((r) => fromMenuRow(r as Record<string, unknown>)),
+    menu: (menuRes.data || [])
+      .map((r) => fromMenuRow(r as Record<string, unknown>))
+      .filter((item) => item.guestAvailable !== false),
     guestOrders: (ordersRes.data || []).map((r) => fromOrderRow(r as Record<string, unknown>)),
     kots: (kotsRes.data || []).map((r) => fromKotRow(r as Record<string, unknown>)),
   };

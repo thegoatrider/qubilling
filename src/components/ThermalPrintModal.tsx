@@ -5,6 +5,11 @@ import { directPrinter, type BluetoothPrinterCandidate } from '../lib/directPrin
 import { multiPrinter } from '../lib/multiPrinter';
 import { renderStructuredJobToAscii, type StructuredPrintJobData } from '../lib/escpos';
 import {
+  applyPrintPageCssVars,
+  formatPrinterSizeAndResolution,
+  resolveActiveFallbackSpec,
+} from '../lib/printerProfiles';
+import {
   buildKotPrintJob,
   buildReceiptPrintJob,
   buildTestSlipPrintJob,
@@ -36,13 +41,12 @@ export const ThermalPrintModal: React.FC<ThermalPrintModalProps> = ({
   const {
     state,
     hardwarePrinter,
+    multiPrinterState,
     connectUsbPrinter,
     connectBluetoothPrinter,
     connectSerialPrinter,
     printJobsSilently,
   } = usePosStore();
-  const paperWidth = state.printer.paperWidth;
-  const paperLabel = paperWidth === 48 ? '80mm' : '58mm';
 
   const [activeTab, setActiveTab] = useState<string>(
     testSlipPrinterName
@@ -72,10 +76,38 @@ export const ThermalPrintModal: React.FC<ThermalPrintModalProps> = ({
     return null;
   }, [activeTab, order, selectedKot, restaurant, testSlipPrinterName]);
 
+  const activeSpec = useMemo(() => {
+    const targetCounter =
+      currentJob?.type === 'kot_ticket' || currentJob?.type === 'cancelled_slip'
+        ? currentJob.station || 'food'
+        : 'pos';
+    const matchedProfile =
+      multiPrinterState.profiles.find((p) => p.counters.includes(targetCounter)) ??
+      multiPrinterState.profiles.find((p) => p.counters.includes('pos')) ??
+      multiPrinterState.profiles[0];
+    if (matchedProfile) {
+      return matchedProfile.resolvedSpec;
+    }
+    return resolveActiveFallbackSpec(state.printer);
+  }, [currentJob, multiPrinterState.profiles, state.printer]);
+
+  const paperWidth = activeSpec.columns;
+  const paperLabel = activeSpec.paperLabel;
+
   const asciiText = useMemo(
-    () => (currentJob ? renderStructuredJobToAscii(currentJob, paperWidth) : ''),
-    [currentJob, paperWidth]
+    () =>
+      currentJob
+        ? renderStructuredJobToAscii(currentJob, paperWidth, {
+            dpi: activeSpec.dpi,
+            technology: activeSpec.technology,
+          })
+        : '',
+    [currentJob, paperWidth, activeSpec.dpi, activeSpec.technology]
   );
+
+  useEffect(() => {
+    applyPrintPageCssVars(activeSpec);
+  }, [activeSpec]);
 
   useEffect(() => {
     if (
@@ -139,7 +171,9 @@ export const ThermalPrintModal: React.FC<ThermalPrintModalProps> = ({
                 ? 'Tax Invoice'
                 : 'Kitchen Ticket (KOT)'}
             </h2>
-            <p className="text-xs text-stone-500">{paperLabel} Thermal Print</p>
+            <p className="text-xs text-stone-500">
+              {formatPrinterSizeAndResolution(activeSpec)}
+            </p>
           </div>
           <button
             type="button"
@@ -190,7 +224,11 @@ export const ThermalPrintModal: React.FC<ThermalPrintModalProps> = ({
         <div className="thin-scroll flex-1 overflow-y-auto bg-stone-100/90 p-5">
           <div
             className={`mx-auto rounded-md border border-stone-200 bg-white px-4 py-5 shadow-md ${
-              paperWidth === 48 ? 'w-[370px]' : 'w-[280px]'
+              paperWidth === 48
+                ? 'w-[370px]'
+                : paperWidth === 40
+                ? 'w-[330px]'
+                : 'w-[280px]'
             }`}
           >
             <pre

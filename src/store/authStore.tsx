@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import type { Session, User } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
 import {
@@ -36,6 +37,99 @@ import {
 
 const ACTIVE_OUTLET_STORAGE_PREFIX = 'qubilling_active_outlet_v1_';
 const PENDING_PWA_INSTALL_KEY = 'qubilling_pending_pwa_install_v1';
+const PERSISTED_AUTH_STORAGE_KEY = 'qubilling_persisted_auth_v1';
+
+interface PersistedAuthSnapshot {
+  session: Session;
+  user: User;
+  savedAt: string;
+}
+
+function loadPersistedAuth(): PersistedAuthSnapshot | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(PERSISTED_AUTH_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedAuthSnapshot>;
+    if (parsed?.session && parsed?.user?.id) {
+      return {
+        session: parsed.session,
+        user: parsed.user,
+        savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : new Date().toISOString(),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function savePersistedAuth(session: Session, user: User): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const payload: PersistedAuthSnapshot = {
+      session,
+      user,
+      savedAt: new Date().toISOString(),
+    };
+    localStorage.setItem(PERSISTED_AUTH_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function clearPersistedAuth(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.removeItem(PERSISTED_AUTH_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function detectInitialRecoveryState(): { isRecovery: boolean; urlError: string | null } {
+  if (typeof window === 'undefined') return { isRecovery: false, urlError: null };
+  try {
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const searchParams = new URLSearchParams(window.location.search);
+    const type = hashParams.get('type') || searchParams.get('type');
+    const errDesc =
+      hashParams.get('error_description') ||
+      searchParams.get('error_description') ||
+      hashParams.get('error') ||
+      searchParams.get('error');
+    const isRecovery =
+      type === 'recovery' || window.location.pathname === '/reset-password';
+    return {
+      isRecovery,
+      urlError: errDesc ? errDesc.replace(/\+/g, ' ') : null,
+    };
+  } catch {
+    return { isRecovery: false, urlError: null };
+  }
+}
+
+function clearAuthParamsFromUrl(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const url = new URL(window.location.href);
+    const hasAuthHash =
+      url.hash.includes('access_token=') ||
+      url.hash.includes('type=recovery') ||
+      url.hash.includes('error=');
+    const hasAuthQuery =
+      url.searchParams.has('code') ||
+      url.searchParams.has('type') ||
+      url.searchParams.has('token_hash') ||
+      url.searchParams.has('error') ||
+      url.searchParams.has('error_description');
+    if (hasAuthHash || hasAuthQuery || url.pathname === '/reset-password') {
+      window.history.replaceState({}, document.title, '/');
+    }
+  } catch {
+    // Ignore URL cleanup errors
+  }
+}
 
 interface SavedOutletSelection {
   orgId: string;
@@ -115,15 +209,28 @@ export interface AuthContextValue {
   initializeOrganization: (restaurantName?: string) => Promise<void>;
   signIn: (email: string, password: string) => Promise<{ error?: string }>;
   sendPasswordReset: (email: string) => Promise<{ error?: string }>;
+  updatePassword: (newPassword: string) => Promise<{ error?: string }>;
+  isPasswordRecovery: boolean;
+  authUrlError: string | null;
+  clearAuthUrlError: () => void;
+  cancelPasswordRecovery: () => void;
   signOut: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [session, setSession] = useState<Session | null>(null);
-  const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState<boolean>(isSupabaseConfigured);
+  const initialAuth = useMemo(() => loadPersistedAuth(), []);
+  const initialRecovery = useMemo(() => detectInitialRecoveryState(), []);
+  const [session, setSession] = useState<Session | null>(() => initialAuth?.session ?? null);
+  const [user, setUser] = useState<User | null>(() => initialAuth?.user ?? null);
+  const [loading, setLoading] = useState<boolean>(
+    isSupabaseConfigured && !initialAuth
+  );
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(
+    initialRecovery.isRecovery
+  );
+  const [authUrlError, setAuthUrlError] = useState<string | null>(initialRecovery.urlError);
 
   const [bootstrap, setBootstrap] = useState<BootstrapResponse | null>(null);
   const [bootstrapLoading, setBootstrapLoading] = useState<boolean>(false);
@@ -143,40 +250,88 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const accessTokenRef = useRef<string | null>(null);
 
   useEffect(() => {
+    if (initialRecovery.urlError) {
+      clearAuthParamsFromUrl();
+    }
+  }, [initialRecovery.urlError]);
+
+  useEffect(() => {
     if (!supabase) {
       setLoading(false);
       return;
     }
 
     let mounted = true;
+    const client = supabase;
 
-    void supabase.auth
+    void client.auth
       .getSession()
-      .then(({ data }) => {
+      .then(async ({ data }) => {
         if (!mounted) return;
-        setSession(data.session ?? null);
-        setUser(data.session?.user ?? null);
+        if (data.session) {
+          savePersistedAuth(data.session, data.session.user);
+          setSession(data.session);
+          setUser(data.session.user);
+          return;
+        }
+        // If Supabase storage was cleared or expired while offline/idle, keep persisted login
+        // and silently try to rehydrate the Supabase client when online.
+        const persisted = loadPersistedAuth();
+        if (persisted?.session?.refresh_token && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+          try {
+            const { data: restored } = await client.auth.setSession({
+              access_token: persisted.session.access_token,
+              refresh_token: persisted.session.refresh_token,
+            });
+            if (mounted && restored.session) {
+              savePersistedAuth(restored.session, restored.session.user);
+              setSession(restored.session);
+              setUser(restored.session.user);
+            }
+          } catch {
+            // Keep persisted user logged in even if token refresh fails
+          }
+        }
       })
       .finally(() => {
         if (mounted) setLoading(false);
       });
 
-    const { data: listener } = supabase.auth.onAuthStateChange((event, nextSession) => {
+    const { data: listener } = client.auth.onAuthStateChange((event, nextSession) => {
       if (!mounted) return;
-      // Never log the user out on transient offline refresh failures or non-manual null states
-      if (!nextSession && event !== 'SIGNED_OUT') {
+
+      if (event === 'PASSWORD_RECOVERY') {
+        setIsPasswordRecovery(true);
+        if (nextSession) {
+          setSession(nextSession);
+          setUser(nextSession.user ?? null);
+        }
+        setLoading(false);
         return;
       }
-      if (event === 'SIGNED_OUT' && !manualSignOutRef.current) {
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+
+      if (event === 'SIGNED_OUT') {
+        // Never log the user out unless they purposefully clicked Sign Out
+        if (!manualSignOutRef.current) {
           return;
         }
-      }
-      if (event === 'SIGNED_OUT') {
         manualSignOutRef.current = false;
+        clearPersistedAuth();
+        setSession(null);
+        setUser(null);
+        setIsPasswordRecovery(false);
+        setLoading(false);
+        return;
       }
-      setSession(nextSession ?? null);
-      setUser(nextSession?.user ?? null);
+
+      // Never log the user out on transient null states
+      if (!nextSession) {
+        return;
+      }
+
+      savePersistedAuth(nextSession, nextSession.user);
+      setSession(nextSession);
+      setUser(nextSession.user);
       setLoading(false);
     });
 
@@ -599,23 +754,81 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!cleaned) {
       return { error: 'Enter your email address first.' };
     }
-    const { error } = await supabase.auth.resetPasswordForEmail(cleaned, {
-      redirectTo: `${window.location.origin}/`,
-    });
+    let isNative = false;
+    try {
+      isNative = Capacitor.isNativePlatform();
+    } catch {
+      isNative = false;
+    }
+    const publicAppUrl = (import.meta.env.VITE_PUBLIC_APP_URL as string | undefined)?.trim();
+    const redirectTo = isNative
+      ? publicAppUrl || undefined
+      : typeof window !== 'undefined'
+        ? `${window.location.origin}/`
+        : undefined;
+
+    const { error } = await supabase.auth.resetPasswordForEmail(
+      cleaned,
+      redirectTo ? { redirectTo } : undefined
+    );
     if (error) {
       return { error: error.message };
     }
     return {};
   }, []);
 
+  const updatePassword = useCallback(async (newPassword: string) => {
+    if (!supabase) {
+      return { error: 'Authentication backend is not configured.' };
+    }
+    if (newPassword.length < 6) {
+      return { error: 'Password must be at least 6 characters.' };
+    }
+    const { data, error } = await supabase.auth.updateUser({
+      password: newPassword,
+    });
+    if (error) {
+      return { error: error.message };
+    }
+    setIsPasswordRecovery(false);
+    clearAuthParamsFromUrl();
+    const { data: sessionData } = await supabase.auth.getSession();
+    if (sessionData.session) {
+      savePersistedAuth(sessionData.session, sessionData.session.user);
+      setSession(sessionData.session);
+      setUser(sessionData.session.user);
+    } else if (data.user && session) {
+      savePersistedAuth(session, data.user);
+      setUser(data.user);
+    }
+    return {};
+  }, [session]);
+
+  const clearAuthUrlError = useCallback(() => {
+    setAuthUrlError(null);
+  }, []);
+
+  const cancelPasswordRecovery = useCallback(() => {
+    setIsPasswordRecovery(false);
+    clearAuthParamsFromUrl();
+  }, []);
+
   const signOut = useCallback(async () => {
     manualSignOutRef.current = true;
+    clearPersistedAuth();
     if (userId) {
       clearCachedBootstrap(userId);
       clearCachedSubscription(userId);
     }
+    setSession(null);
+    setUser(null);
+    setIsPasswordRecovery(false);
     if (!supabase) return;
-    await supabase.auth.signOut();
+    try {
+      await supabase.auth.signOut();
+    } catch {
+      // Local session is already cleared; ignore network errors during sign out
+    }
   }, [userId]);
 
   return (
@@ -646,6 +859,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         initializeOrganization,
         signIn,
         sendPasswordReset,
+        updatePassword,
+        isPasswordRecovery,
+        authUrlError,
+        clearAuthUrlError,
+        cancelPasswordRecovery,
         signOut,
       }}
     >

@@ -32,6 +32,7 @@ const ProtectedStaffApp: React.FC = () => {
     subscriptionAccess,
     subscriptionChecking,
     refreshSubscription,
+    isPasswordRecovery,
     signOut,
   } = useAuth();
 
@@ -84,6 +85,10 @@ const ProtectedStaffApp: React.FC = () => {
         </div>
       </div>
     );
+  }
+
+  if (isPasswordRecovery) {
+    return <LoginPage initialMode="recovery" />;
   }
 
   if (!user) {

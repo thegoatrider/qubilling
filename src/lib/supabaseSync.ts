@@ -18,7 +18,12 @@ import {
   type PricingSettings,
   type Station,
 } from './pricing-tax-engine';
-import { getLocalDateStamp, type LocalKotTicket } from './kot-router';
+import {
+  deriveDailyCountersFromRecords,
+  getLocalDateStamp,
+  mergeDailyCounters,
+  type LocalKotTicket,
+} from './kot-router';
 import type { KotStatus } from './kot-state-derivation';
 
 export interface TenantScope {
@@ -455,6 +460,24 @@ export async function fetchFullStateFromSupabase(
 
   const todayStamp = getLocalDateStamp();
   const isSameDay = String(s.date_stamp || '') === todayStamp;
+  const orders = (ordersRes.data || []).map((r) => fromOrderRow(r as Record<string, unknown>));
+  const kots = (kotsRes.data || []).map((r) => fromKotRow(r as Record<string, unknown>));
+  const mergedCounters = mergeDailyCounters(
+    todayStamp,
+    isSameDay
+      ? {
+          dateStamp: todayStamp,
+          invoiceSeq: Number(s.invoice_seq || 0),
+          orderSeq: Number(s.order_seq || 0),
+          kotSeq: {
+            food: Number(kotSeqRaw.food || 0),
+            beverage: Number(kotSeqRaw.beverage || 0),
+            dessert: Number(kotSeqRaw.dessert || 0),
+          },
+        }
+      : null,
+    deriveDailyCountersFromRecords(orders, kots, todayStamp)
+  );
 
   return {
     version: 2,
@@ -482,15 +505,11 @@ export async function fetchFullStateFromSupabase(
     stockVariables: parseStockVariablesFromRows(
       (invRes.data || []) as Record<string, unknown>[]
     ),
-    invoiceSeq: isSameDay ? Number(s.invoice_seq || 0) : 0,
-    orderSeq: isSameDay ? Number(s.order_seq || 0) : 0,
-    kotSeq: {
-      food: isSameDay ? Number(kotSeqRaw.food || 0) : 0,
-      beverage: isSameDay ? Number(kotSeqRaw.beverage || 0) : 0,
-      dessert: isSameDay ? Number(kotSeqRaw.dessert || 0) : 0,
-    },
-    orders: (ordersRes.data || []).map((r) => fromOrderRow(r as Record<string, unknown>)),
-    kots: (kotsRes.data || []).map((r) => fromKotRow(r as Record<string, unknown>)),
+    invoiceSeq: mergedCounters.invoiceSeq,
+    orderSeq: mergedCounters.orderSeq,
+    kotSeq: mergedCounters.kotSeq,
+    orders,
+    kots,
   };
 }
 

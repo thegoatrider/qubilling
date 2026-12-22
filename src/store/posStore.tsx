@@ -8,8 +8,12 @@ import {
 } from '../lib/pricing-tax-engine';
 import {
   decomposeOrderIntoStationKots,
+  deriveDailyCountersFromRecords,
   formatInvoiceNumber,
   getLocalDateStamp,
+  mergeDailyCounters,
+  parseDailyOrderSeq,
+  type DailyCounters,
   type LocalKotTicket,
 } from '../lib/kot-router';
 import { deriveOrderStatus, type DerivedOrderState, type KotStatus } from '../lib/kot-state-derivation';
@@ -72,6 +76,42 @@ function getDirtyKey(workspaceKey: string): string {
   return `qubilling_pending_sync_v2_${workspaceKey}`;
 }
 
+function getCounterCacheKey(workspaceKey: string): string {
+  return `qubilling_daily_counters_v1_${workspaceKey}`;
+}
+
+function loadDailyCounterCache(
+  workspaceKey: string,
+  todayStamp = getLocalDateStamp()
+): DailyCounters | null {
+  try {
+    const raw = localStorage.getItem(getCounterCacheKey(workspaceKey));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<DailyCounters>;
+    if (!parsed || parsed.dateStamp !== todayStamp) return null;
+    return mergeDailyCounters(todayStamp, parsed);
+  } catch {
+    return null;
+  }
+}
+
+function saveDailyCounterCache(
+  workspaceKey: string,
+  counters: DailyCounters,
+  forceOverwrite = false
+): void {
+  try {
+    const todayStamp = getLocalDateStamp();
+    if (counters.dateStamp !== todayStamp) return;
+    const next = forceOverwrite
+      ? mergeDailyCounters(todayStamp, counters)
+      : mergeDailyCounters(todayStamp, loadDailyCounterCache(workspaceKey, todayStamp), counters);
+    localStorage.setItem(getCounterCacheKey(workspaceKey), JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors in private browsing
+  }
+}
+
 export type CloudSyncStatus = 'local_only' | 'connecting' | 'connected' | 'offline' | 'error';
 
 function purgeLegacyDemoStorage(): void {
@@ -84,26 +124,65 @@ function purgeLegacyDemoStorage(): void {
   }
 }
 
-function parseOrderSeqNumber(orderNumber?: string): number | null {
-  if (!orderNumber) return null;
-  const match = orderNumber.match(/(\d+)$/);
-  if (!match) return null;
-  const n = Number(match[1]);
-  return Number.isFinite(n) && n > 0 ? n : null;
-}
-
 function normalizeDailyCounters(
   state: PersistedDemoState,
   now = new Date()
 ): PersistedDemoState {
   const todayStamp = getLocalDateStamp(now);
-  if (state.dateStamp === todayStamp) return state;
+  const derived = deriveDailyCountersFromRecords(state.orders, state.kots, todayStamp);
+  if (state.dateStamp === todayStamp) {
+    const merged = mergeDailyCounters(todayStamp, state, derived);
+    if (
+      merged.orderSeq === state.orderSeq &&
+      merged.invoiceSeq === state.invoiceSeq &&
+      merged.kotSeq.food === (state.kotSeq?.food || 0) &&
+      merged.kotSeq.beverage === (state.kotSeq?.beverage || 0) &&
+      merged.kotSeq.dessert === (state.kotSeq?.dessert || 0)
+    ) {
+      return state;
+    }
+    return {
+      ...state,
+      dateStamp: todayStamp,
+      orderSeq: merged.orderSeq,
+      invoiceSeq: merged.invoiceSeq,
+      kotSeq: merged.kotSeq,
+    };
+  }
   return {
     ...state,
     dateStamp: todayStamp,
-    orderSeq: 0,
-    invoiceSeq: 0,
-    kotSeq: { food: 0, beverage: 0, dessert: 0 },
+    orderSeq: derived.orderSeq,
+    invoiceSeq: derived.invoiceSeq,
+    kotSeq: derived.kotSeq,
+  };
+}
+
+function applyCachedDailyCounters(
+  workspaceKey: string,
+  state: PersistedDemoState,
+  now = new Date()
+): PersistedDemoState {
+  const todayStamp = getLocalDateStamp(now);
+  const normalized = normalizeDailyCounters(state, now);
+  const cached = loadDailyCounterCache(workspaceKey, todayStamp);
+  const merged = mergeDailyCounters(todayStamp, normalized, cached);
+  saveDailyCounterCache(workspaceKey, merged);
+  if (
+    merged.orderSeq === normalized.orderSeq &&
+    merged.invoiceSeq === normalized.invoiceSeq &&
+    merged.kotSeq.food === normalized.kotSeq.food &&
+    merged.kotSeq.beverage === normalized.kotSeq.beverage &&
+    merged.kotSeq.dessert === normalized.kotSeq.dessert
+  ) {
+    return normalized;
+  }
+  return {
+    ...normalized,
+    dateStamp: todayStamp,
+    orderSeq: merged.orderSeq,
+    invoiceSeq: merged.invoiceSeq,
+    kotSeq: merged.kotSeq,
   };
 }
 
@@ -121,13 +200,13 @@ function loadState(
   try {
     const raw = localStorage.getItem(key);
     if (!raw) {
-      const initial = createInitial();
+      const initial = applyCachedDailyCounters(workspaceKey, createInitial());
       localStorage.setItem(key, JSON.stringify(initial));
       return initial;
     }
     const parsed = JSON.parse(raw) as PersistedDemoState;
     if (!parsed || parsed.version !== 2 || !Array.isArray(parsed.orders)) {
-      const initial = createInitial();
+      const initial = applyCachedDailyCounters(workspaceKey, createInitial());
       localStorage.setItem(key, JSON.stringify(initial));
       return initial;
     }
@@ -139,14 +218,15 @@ function loadState(
     if (!Array.isArray(parsed.tables)) parsed.tables = [];
     if (!Array.isArray(parsed.stockVariables)) parsed.stockVariables = [];
     if (!Array.isArray(parsed.kots)) parsed.kots = [];
-    return normalizeDailyCounters(parsed);
+    return applyCachedDailyCounters(workspaceKey, parsed);
   } catch {
-    return createInitial();
+    return applyCachedDailyCounters(workspaceKey, createInitial());
   }
 }
 
 function saveState(workspaceKey: string, state: PersistedDemoState): void {
   try {
+    saveDailyCounterCache(workspaceKey, state);
     localStorage.setItem(getStorageKey(workspaceKey), JSON.stringify(state));
   } catch {
     // Ignore storage quota errors in private browsing
@@ -466,7 +546,15 @@ export const PosStoreProvider: React.FC<{
           remote.stockVariables.length === 0;
 
         if (remote && !(isDemoEngine && isCompletelyEmpty)) {
-          const serializedRemote = JSON.stringify(remote);
+          const mergedRemote = applyCachedDailyCounters(workspaceKey, remote);
+          const countersAdvancedBeyondRemote =
+            mergedRemote.orderSeq > remote.orderSeq ||
+            mergedRemote.invoiceSeq > remote.invoiceSeq ||
+            mergedRemote.kotSeq.food > (remote.kotSeq?.food || 0) ||
+            mergedRemote.kotSeq.beverage > (remote.kotSeq?.beverage || 0) ||
+            mergedRemote.kotSeq.dessert > (remote.kotSeq?.dessert || 0);
+
+          const serializedRemote = JSON.stringify(mergedRemote);
           let currentSerialized: string | null = null;
           try {
             currentSerialized = localStorage.getItem(getStorageKey(workspaceKey));
@@ -474,12 +562,18 @@ export const PosStoreProvider: React.FC<{
             // ignore storage errors
           }
           if (serializedRemote !== currentSerialized) {
-            saveState(workspaceKey, remote);
-            setState(remote);
+            saveState(workspaceKey, mergedRemote);
+            setState(mergedRemote);
+          }
+          if (countersAdvancedBeyondRemote) {
+            runCloudWrite(() => syncSettingsToSupabase(scope, mergedRemote));
           }
         } else if (isDemoEngine) {
           // Demo Engine outlet: seed sample menu, tables, stock variables & completed orders
-          const seeded = createDemoSeedState(defaultProfile, workspaceKey);
+          const seeded = applyCachedDailyCounters(
+            workspaceKey,
+            createDemoSeedState(defaultProfile, workspaceKey)
+          );
           inFlightWritesRef.current += 1;
           try {
             await pushFullStateToSupabase(scope, seeded);
@@ -490,7 +584,7 @@ export const PosStoreProvider: React.FC<{
           if (!cancelled) setState(seeded);
         } else {
           // Brand-new customer outlet: initialize blank workspace pre-filled with Qubill outlet profile
-          const blank = createBlankState(defaultProfile);
+          const blank = applyCachedDailyCounters(workspaceKey, createBlankState(defaultProfile));
           await syncSettingsToSupabase(scope, blank);
           saveState(workspaceKey, blank);
           if (!cancelled) setState(blank);
@@ -1181,9 +1275,12 @@ export const PosStoreProvider: React.FC<{
           };
         });
 
-        const existingSeq = existing ? parseOrderSeqNumber(existing.orderNumber) : null;
-        const nextOrderSeq = existing
-          ? Math.max(prev.orderSeq, existingSeq ?? prev.orderSeq)
+        const existingSeq =
+          existing && getLocalDateStamp(new Date(existing.createdAt)) === getLocalDateStamp(now)
+            ? parseDailyOrderSeq(existing.orderNumber)
+            : null;
+        const nextOrderSeq = existingSeq
+          ? Math.max(prev.orderSeq, existingSeq)
           : prev.orderSeq + 1;
         const activeSeq = existingSeq ?? nextOrderSeq;
         const orderNumber = existing
@@ -1281,7 +1378,7 @@ export const PosStoreProvider: React.FC<{
 
         const existingSeq =
           existing && getLocalDateStamp(new Date(existing.createdAt)) === getLocalDateStamp(now)
-            ? parseOrderSeqNumber(existing.orderNumber)
+            ? parseDailyOrderSeq(existing.orderNumber)
             : null;
         const nextOrderSeq = existingSeq
           ? Math.max(prev.orderSeq, existingSeq)
@@ -1504,7 +1601,7 @@ export const PosStoreProvider: React.FC<{
 
         const existingSeq =
           getLocalDateStamp(new Date(existing.createdAt)) === getLocalDateStamp(now)
-            ? parseOrderSeqNumber(existing.orderNumber)
+            ? parseDailyOrderSeq(existing.orderNumber)
             : null;
         const activeSeq = existingSeq ?? prev.orderSeq + 1;
         const nextOrderSeq = Math.max(prev.orderSeq, activeSeq);
@@ -1685,6 +1782,7 @@ export const PosStoreProvider: React.FC<{
     setDemoResetting(true);
     try {
       const seeded = createDemoSeedState(defaultProfile, workspaceKey);
+      saveDailyCounterCache(workspaceKey, seeded, true);
       saveState(workspaceKey, seeded);
       setState(seeded);
       try {

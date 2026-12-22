@@ -68,6 +68,122 @@ export function formatKotNumber(station: Station, seq: number, date = new Date()
   return `KOT-${stamp}-${code}-${String(seq).padStart(4, '0')}`;
 }
 
+export interface DailyCounters {
+  dateStamp: string;
+  orderSeq: number;
+  invoiceSeq: number;
+  kotSeq: Record<Station, number>;
+}
+
+/**
+ * Parses a sequential POS order number (ORD-XXX). Ignores QR-* guest suffixes.
+ */
+export function parseDailyOrderSeq(orderNumber?: string): number | null {
+  if (!orderNumber) return null;
+  const match = orderNumber.trim().match(/^ORD-(\d+)$/i);
+  if (!match) return null;
+  const n = Number(match[1]);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/**
+ * Parses a daily invoice sequence number matching INV-YYMMDD-XXXX for the given YYYYMMDD stamp.
+ */
+export function parseDailyInvoiceSeq(
+  invoiceNumber: string | undefined,
+  dateStamp: string
+): number | null {
+  if (!invoiceNumber || dateStamp.length !== 8) return null;
+  const yyMmDd = dateStamp.slice(2);
+  const match = invoiceNumber.trim().match(new RegExp(`^INV-${yyMmDd}-(\\d+)$`, 'i'));
+  if (!match) return null;
+  const n = Number(match[1]);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/**
+ * Parses a daily KOT sequence number matching KOT-YYYYMMDD-[F|B|D]-XXXX for the given YYYYMMDD stamp.
+ */
+export function parseDailyKotSeq(
+  kotNumber: string | undefined,
+  dateStamp: string
+): { station: Station; seq: number } | null {
+  if (!kotNumber || dateStamp.length !== 8) return null;
+  const match = kotNumber.trim().match(new RegExp(`^KOT-${dateStamp}-(F|B|D)-(\\d+)$`, 'i'));
+  if (!match) return null;
+  const code = match[1].toUpperCase();
+  const station: Station = code === 'F' ? 'food' : code === 'B' ? 'beverage' : 'dessert';
+  const seq = Number(match[2]);
+  return Number.isFinite(seq) && seq > 0 ? { station, seq } : null;
+}
+
+/**
+ * Derives the highest order, invoice, and per-station KOT sequence numbers
+ * observed in orders and KOTs for the given local YYYYMMDD dateStamp.
+ */
+export function deriveDailyCountersFromRecords(
+  orders: ReadonlyArray<{ orderNumber?: string; invoiceNumber?: string; createdAt?: string }>,
+  kots: ReadonlyArray<{ kotNumber?: string; createdAt?: string }>,
+  dateStamp: string
+): DailyCounters {
+  let orderSeq = 0;
+  let invoiceSeq = 0;
+  const kotSeq: Record<Station, number> = { food: 0, beverage: 0, dessert: 0 };
+
+  for (const order of orders) {
+    const invSeq = parseDailyInvoiceSeq(order.invoiceNumber, dateStamp);
+    if (invSeq !== null) {
+      if (invSeq > invoiceSeq) invoiceSeq = invSeq;
+      if (invSeq > orderSeq) orderSeq = invSeq;
+    }
+
+    if (order.createdAt) {
+      const createdDate = new Date(order.createdAt);
+      if (!Number.isNaN(createdDate.getTime()) && getLocalDateStamp(createdDate) === dateStamp) {
+        const ordSeq = parseDailyOrderSeq(order.orderNumber);
+        if (ordSeq !== null && ordSeq > orderSeq) {
+          orderSeq = ordSeq;
+        }
+      }
+    }
+  }
+
+  for (const kot of kots) {
+    const parsed = parseDailyKotSeq(kot.kotNumber, dateStamp);
+    if (parsed && parsed.seq > kotSeq[parsed.station]) {
+      kotSeq[parsed.station] = parsed.seq;
+    }
+  }
+
+  return { dateStamp, orderSeq, invoiceSeq, kotSeq };
+}
+
+/**
+ * Merges multiple DailyCounters snapshots for `dateStamp`, taking the maximum
+ * sequence for each counter and ignoring snapshots from other days.
+ */
+export function mergeDailyCounters(
+  dateStamp: string,
+  ...sources: Array<Partial<DailyCounters> | null | undefined>
+): DailyCounters {
+  let orderSeq = 0;
+  let invoiceSeq = 0;
+  const kotSeq: Record<Station, number> = { food: 0, beverage: 0, dessert: 0 };
+
+  for (const src of sources) {
+    if (!src || src.dateStamp !== dateStamp) continue;
+    orderSeq = Math.max(orderSeq, Number(src.orderSeq || 0));
+    invoiceSeq = Math.max(invoiceSeq, Number(src.invoiceSeq || 0));
+    if (src.kotSeq) {
+      kotSeq.food = Math.max(kotSeq.food, Number(src.kotSeq.food || 0));
+      kotSeq.beverage = Math.max(kotSeq.beverage, Number(src.kotSeq.beverage || 0));
+      kotSeq.dessert = Math.max(kotSeq.dessert, Number(src.kotSeq.dessert || 0));
+    }
+  }
+
+  return { dateStamp, orderSeq, invoiceSeq, kotSeq };
+}
+
 /**
  * Pure decomposition of an order into station-grouped KOT tickets.
  */

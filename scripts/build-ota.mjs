@@ -11,7 +11,7 @@ const MANIFEST_PATH = path.join(OTA_DIR, 'manifest.json');
 const VERSION_FILE = path.join(DIST_DIR, 'ota-version.txt');
 
 const BASE_OTA_URL = (
-  process.env.VITE_QUBILLING_PUBLIC_URL || 'https://qubilling.vercel.app'
+  process.env.VITE_QUBILLING_PUBLIC_URL || 'https://qubilling.aadityapandey295.workers.dev'
 ).replace(/\/+$/, '');
 
 // CRC32 table for standard ZIP generation (zero external dependencies)

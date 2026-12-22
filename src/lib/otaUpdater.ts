@@ -9,7 +9,11 @@ interface OtaUpdatePluginInterface {
 
 const OtaUpdate = registerPlugin<OtaUpdatePluginInterface>('OtaUpdate');
 
-const OTA_MANIFEST_URL = 'https://qubilling.vercel.app/ota/manifest.json';
+const OTA_BASE_URL = (
+  (import.meta.env.VITE_QUBILLING_PUBLIC_URL as string | undefined)?.trim() ||
+  'https://qubilling.aadityapandey295.workers.dev'
+).replace(/\/+$/, '');
+const OTA_MANIFEST_URL = `${OTA_BASE_URL}/ota/manifest.json`;
 const CHECK_COOLDOWN_MS = 2 * 60 * 1000;
 
 interface OtaManifest {

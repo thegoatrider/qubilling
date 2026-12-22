@@ -4,6 +4,7 @@ import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
+import { cloudflare } from '@cloudflare/vite-plugin';
 
 const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
 const OTA_VERSION = `${pkg.version}-${Date.now()}`;
@@ -36,10 +37,14 @@ export default defineConfig(({ mode }) => {
     plugins: [
       react(),
       tailwindcss(),
+      cloudflare({ viteEnvironment: { name: 'worker' } }),
       {
         name: 'qubilling-ota-version-file',
         closeBundle() {
-          const distDir = path.resolve(process.cwd(), 'dist');
+          const clientDist = path.resolve(process.cwd(), 'dist/client');
+          const distDir = fs.existsSync(clientDist)
+            ? clientDist
+            : path.resolve(process.cwd(), 'dist');
           if (fs.existsSync(distDir)) {
             fs.writeFileSync(path.join(distDir, 'ota-version.txt'), OTA_VERSION);
           }

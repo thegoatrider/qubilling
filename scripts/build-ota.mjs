@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 
-const DIST_DIR = path.resolve(process.cwd(), 'dist');
+const rootDistDir = path.resolve(process.cwd(), 'dist');
+const clientDistDir = path.join(rootDistDir, 'client');
+const DIST_DIR = fs.existsSync(clientDistDir) ? clientDistDir : rootDistDir;
 const OTA_DIR = path.join(DIST_DIR, 'ota');
 const BUNDLE_PATH = path.join(OTA_DIR, 'bundle.zip');
 const MANIFEST_PATH = path.join(OTA_DIR, 'manifest.json');

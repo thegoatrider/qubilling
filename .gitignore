@@ -11,6 +11,7 @@ dist-ssr/
 
 # Platform & OS
 .vercel/
+.wrangler/
 .DS_Store
 *.log
 

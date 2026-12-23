@@ -22,23 +22,63 @@ interface DraftModifier {
   priceRupees: string;
 }
 
+const DEMO_MENU_CSV = [
+  'Name,Price,Station,Diet,Description,HalfPrice',
+  'Smoked Paneer Tikka,320,food,veg,"Char-grilled malai paneer with mint chutney",190',
+  'Chicken Biryani,360,food,non-veg,"Slow-cooked dum biryani with raita",220',
+  'Cold Coffee,180,beverage,veg,"Blended espresso with chilled milk",',
+  'Warm Brownie,210,dessert,veg,"Belgian dark chocolate brownie",',
+].join('\n');
+
+function splitCsvRow(line: string): string[] {
+  const fields: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      fields.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  fields.push(current.trim());
+  return fields;
+}
+
 function parseCsvLines(raw: string): Array<Omit<MenuItem, 'id'>> {
-  const lines = raw
+  const cleaned = raw.replace(/^\uFEFF/, '');
+  const lines = cleaned
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l.length > 0);
 
   const items: Array<Omit<MenuItem, 'id'>> = [];
 
-  for (const line of lines) {
-    // Skip header line if present
-    if (/^name\s*,/i.test(line)) continue;
-
-    const parts = line.split(',').map((p) => p.trim());
+  for (let idx = 0; idx < lines.length; idx++) {
+    const parts = splitCsvRow(lines[idx]);
     if (parts.length < 2) continue;
 
     const name = parts[0];
-    const priceNum = parseFloat(parts[1].replace(/[^0-9.]/g, ''));
+    const priceStr = parts[1].replace(/[^0-9.]/g, '');
+    const priceNum = priceStr ? parseFloat(priceStr) : NaN;
+
+    // Skip header row (e.g. "Name,Price,..." or "Item Name,Price,...")
+    if (
+      idx === 0 &&
+      (/^(item\s*)?name$/i.test(name) || !Number.isFinite(priceNum))
+    ) {
+      continue;
+    }
+
     if (!name || !Number.isFinite(priceNum) || priceNum < 0) continue;
 
     const rawStation = (parts[2] || 'food').toLowerCase();
@@ -175,6 +215,8 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({ onNotify }) 
     setPanel('none');
   };
 
+  const parsedCsvPreview = useMemo(() => parseCsvLines(csvText), [csvText]);
+
   const handleCsvFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -183,25 +225,33 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({ onNotify }) 
       const content = typeof reader.result === 'string' ? reader.result : '';
       setCsvText(content);
       setBulkError('');
+      const count = parseCsvLines(content).length;
+      if (count > 0) {
+        onNotify(`Loaded ${count} items from "${file.name}" — choose Append or Replace`);
+      } else {
+        setBulkError(
+          `Could not find valid menu items in "${file.name}". Expected columns: Name, Price, Station, Diet, Description, HalfPrice`
+        );
+      }
+    };
+    reader.onerror = () => {
+      setBulkError(`Failed to read "${file.name}". Please try pasting the CSV text instead.`);
     };
     reader.readAsText(file);
     e.target.value = '';
   };
 
   const handleDownloadTemplate = () => {
-    const csv = [
-      'Name,Price,Station,Diet,Description',
-      'Smoked Paneer Tikka,320,food,veg,Char-grilled malai paneer with mint chutney',
-      'Cold Coffee,180,beverage,veg,Blended espresso with chilled milk',
-      'Warm Brownie,210,dessert,veg,Belgian dark chocolate brownie',
-    ].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const blob = new Blob([DEMO_MENU_CSV], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = 'menu-template.csv';
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    onNotify('Downloaded menu-template.csv');
   };
 
   return (
@@ -530,11 +580,11 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({ onNotify }) 
               <p className="mt-0.5 text-xs text-stone-500">
                 Format per line:{' '}
                 <code className="rounded bg-white px-1.5 py-0.5 font-mono-receipt text-[11px]">
-                  Name, Price(₹), Station(food|beverage|dessert), veg|non-veg, Description
+                  Name, Price(₹), Station(food|beverage|dessert), veg|non-veg, Description, HalfPrice(optional)
                 </code>
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={handleDownloadTemplate}
@@ -543,10 +593,20 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({ onNotify }) 
                 <Download className="h-3.5 w-3.5" />
                 Template
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCsvText(DEMO_MENU_CSV);
+                  setBulkError('');
+                }}
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 text-xs font-semibold text-stone-700 hover:bg-stone-100"
+              >
+                Fill Demo CSV
+              </button>
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".csv,.txt"
+                accept=".csv,.txt,text/csv,text/plain,application/csv,application/vnd.ms-excel"
                 onChange={handleCsvFileUpload}
                 className="hidden"
               />
@@ -569,8 +629,20 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({ onNotify }) 
               setBulkError('');
             }}
             className="w-full rounded-xl border border-stone-200 bg-white p-3 font-mono-receipt text-xs text-zinc-900 outline-none focus:border-[#C2410C]"
-            placeholder="Paneer Tikka, 320, food, veg, Char-grilled cottage cheese"
+            placeholder="Paneer Tikka, 320, food, veg, Char-grilled cottage cheese, 190"
           />
+
+          {csvText.trim().length > 0 && !bulkError && (
+            <p
+              className={`text-xs font-semibold ${
+                parsedCsvPreview.length > 0 ? 'text-emerald-700' : 'text-amber-700'
+              }`}
+            >
+              {parsedCsvPreview.length > 0
+                ? `${parsedCsvPreview.length} valid menu item${parsedCsvPreview.length === 1 ? '' : 's'} detected — ready to import`
+                : 'No valid items detected yet. Check format: Name, Price, Station, Diet'}
+            </p>
+          )}
 
           {bulkError && <p className="text-xs font-semibold text-red-600">{bulkError}</p>}
 

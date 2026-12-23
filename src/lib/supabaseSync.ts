@@ -422,9 +422,16 @@ function normalizeTables(raw: unknown): RestaurantTable[] {
   return cleaned.sort((a, b) => a.number - b.number);
 }
 
+const resolvedSettingsIdMap = new Map<string, string>();
+
+function getScopeKey(scope: TenantScope): string {
+  return scope.outletId || scope.ownerId;
+}
+
 function toSettingsRow(scope: TenantScope, state: PersistedDemoState) {
+  const scopeKey = getScopeKey(scope);
   return {
-    id: scope.outletId || scope.ownerId,
+    id: resolvedSettingsIdMap.get(scopeKey) || scopeKey,
     ...scopeColumns(scope),
     name: state.restaurant.name,
     address: state.restaurant.address,
@@ -447,18 +454,80 @@ function toSettingsRow(scope: TenantScope, state: PersistedDemoState) {
   };
 }
 
+function dedupeRowsById(rows: Record<string, unknown>[]): Record<string, unknown>[] {
+  const seen = new Set<string>();
+  const out: Record<string, unknown>[] = [];
+  for (const row of rows) {
+    const id = String(row.id || '');
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(row);
+  }
+  return out;
+}
+
+function buildOwnerOrOrgFilter(scope: TenantScope): string {
+  return scope.organizationId
+    ? `owner_id.eq.${scope.ownerId},organization_id.eq.${scope.organizationId}`
+    : `owner_id.eq.${scope.ownerId}`;
+}
+
+async function backfillRescuedRowsToOutlet(
+  scope: TenantScope,
+  tables: {
+    settingsIds: string[];
+    menuIds: string[];
+    invIds: string[];
+    orderIds: string[];
+    kotIds: string[];
+  }
+): Promise<void> {
+  if (!supabase || !scope.outletId) return;
+  const patch = {
+    outlet_id: scope.outletId,
+    ...(scope.organizationId ? { organization_id: scope.organizationId } : {}),
+  };
+
+  const backfillTable = async (table: string, ids: string[]) => {
+    for (const chunk of chunkArray(ids, 100)) {
+      await supabase!.from(table).update(patch).in('id', chunk);
+    }
+  };
+
+  try {
+    await Promise.all([
+      backfillTable('restaurant_settings', tables.settingsIds),
+      backfillTable('menu_items', tables.menuIds),
+      backfillTable('inventory_items', tables.invIds),
+      backfillTable('orders', tables.orderIds),
+      backfillTable('kots', tables.kotIds),
+    ]);
+  } catch {
+    // Best-effort background backfill
+  }
+}
+
 /**
  * Loads the authenticated outlet's (or legacy owner's) isolated POS state from Supabase.
- * Returns null if this restaurant outlet has not been initialized yet.
+ * Automatically rescues legacy/unassigned (outlet_id IS NULL) rows and, for single-outlet
+ * organizations, any orphaned rows under the same owner/organization so menu & bills never vanish.
+ * Returns null only if this restaurant outlet has no settings AND no data anywhere.
  */
 export async function fetchFullStateFromSupabase(
-  scope: TenantScope
+  scope: TenantScope,
+  options?: { isSingleOutlet?: boolean }
 ): Promise<PersistedDemoState | null> {
   if (!supabase || !scope.ownerId) return null;
   const { column, value } = getScopeFilterColumn(scope);
 
   const [settingsRes, menuRes, invRes, ordersRes, kotsRes] = await Promise.all([
-    supabase.from('restaurant_settings').select('*').eq(column, value).maybeSingle(),
+    supabase
+      .from('restaurant_settings')
+      .select('*')
+      .eq(column, value)
+      .order('updated_at', { ascending: false })
+      .limit(1)
+      .maybeSingle(),
     supabase
       .from('menu_items')
       .select('*')
@@ -499,11 +568,204 @@ export async function fetchFullStateFromSupabase(
   if (kotsRes.error) {
     throw new Error(kotsRes.error.message);
   }
-  if (!settingsRes.data) {
+
+  let settingsData = (settingsRes.data as Record<string, unknown> | null) ?? null;
+  let menuRows = (menuRes.data || []) as Record<string, unknown>[];
+  let invRows = (invRes.data || []) as Record<string, unknown>[];
+  let orderRows = (ordersRes.data || []) as Record<string, unknown>[];
+  let kotRows = (kotsRes.data || []) as Record<string, unknown>[];
+
+  // Rescue unassigned (outlet_id IS NULL) or single-outlet orphaned rows for this owner/org
+  if (scope.outletId && (!settingsData || menuRows.length === 0 || orderRows.length === 0)) {
+    const ownerOrOrg = buildOwnerOrOrgFilter(scope);
+    const [nullSettings, nullMenu, nullInv, nullOrders, nullKots] = await Promise.all([
+      !settingsData
+        ? supabase
+            .from('restaurant_settings')
+            .select('*')
+            .or(ownerOrOrg)
+            .is('outlet_id', null)
+            .order('updated_at', { ascending: false })
+            .limit(1)
+            .maybeSingle()
+        : Promise.resolve({ data: null, error: null }),
+      menuRows.length === 0
+        ? supabase
+            .from('menu_items')
+            .select('*')
+            .or(ownerOrOrg)
+            .is('outlet_id', null)
+            .order('sort_order', { ascending: true })
+        : Promise.resolve({ data: [], error: null }),
+      invRows.length === 0
+        ? supabase
+            .from('inventory_items')
+            .select('*')
+            .or(ownerOrOrg)
+            .is('outlet_id', null)
+            .order('updated_at', { ascending: false })
+            .limit(1000)
+        : Promise.resolve({ data: [], error: null }),
+      orderRows.length === 0
+        ? supabase
+            .from('orders')
+            .select('*')
+            .or(ownerOrOrg)
+            .is('outlet_id', null)
+            .order('created_at', { ascending: false })
+            .limit(1000)
+        : Promise.resolve({ data: [], error: null }),
+      kotRows.length === 0
+        ? supabase
+            .from('kots')
+            .select('*')
+            .or(ownerOrOrg)
+            .is('outlet_id', null)
+            .order('created_at', { ascending: true })
+            .limit(1000)
+        : Promise.resolve({ data: [], error: null }),
+    ]);
+
+    const rescuedSettingsIds: string[] = [];
+    const rescuedMenuIds: string[] = [];
+    const rescuedInvIds: string[] = [];
+    const rescuedOrderIds: string[] = [];
+    const rescuedKotIds: string[] = [];
+
+    if (!settingsData && nullSettings.data) {
+      settingsData = nullSettings.data as Record<string, unknown>;
+      if (settingsData.id) rescuedSettingsIds.push(String(settingsData.id));
+    }
+    if (menuRows.length === 0 && Array.isArray(nullMenu.data) && nullMenu.data.length > 0) {
+      menuRows = dedupeRowsById(nullMenu.data as Record<string, unknown>[]);
+      rescuedMenuIds.push(...menuRows.map((r) => String(r.id)));
+    }
+    if (invRows.length === 0 && Array.isArray(nullInv.data) && nullInv.data.length > 0) {
+      invRows = dedupeRowsById(nullInv.data as Record<string, unknown>[]);
+      rescuedInvIds.push(...invRows.map((r) => String(r.id)));
+    }
+    if (orderRows.length === 0 && Array.isArray(nullOrders.data) && nullOrders.data.length > 0) {
+      orderRows = dedupeRowsById(nullOrders.data as Record<string, unknown>[]);
+      rescuedOrderIds.push(...orderRows.map((r) => String(r.id)));
+    }
+    if (kotRows.length === 0 && Array.isArray(nullKots.data) && nullKots.data.length > 0) {
+      kotRows = dedupeRowsById(nullKots.data as Record<string, unknown>[]);
+      rescuedKotIds.push(...kotRows.map((r) => String(r.id)));
+    }
+
+    // For single-outlet organizations, if any core table is still empty, rescue rows
+    // belonging to this owner/org even if they were attached to a stale/previous outlet_id.
+    if (
+      options?.isSingleOutlet &&
+      (!settingsData || menuRows.length === 0 || orderRows.length === 0)
+    ) {
+      const [anySettings, anyMenu, anyInv, anyOrders, anyKots] = await Promise.all([
+        !settingsData
+          ? supabase
+              .from('restaurant_settings')
+              .select('*')
+              .or(ownerOrOrg)
+              .order('updated_at', { ascending: false })
+              .limit(1)
+              .maybeSingle()
+          : Promise.resolve({ data: null, error: null }),
+        menuRows.length === 0
+          ? supabase
+              .from('menu_items')
+              .select('*')
+              .or(ownerOrOrg)
+              .order('sort_order', { ascending: true })
+          : Promise.resolve({ data: [], error: null }),
+        invRows.length === 0
+          ? supabase
+              .from('inventory_items')
+              .select('*')
+              .or(ownerOrOrg)
+              .order('updated_at', { ascending: false })
+              .limit(1000)
+          : Promise.resolve({ data: [], error: null }),
+        orderRows.length === 0
+          ? supabase
+              .from('orders')
+              .select('*')
+              .or(ownerOrOrg)
+              .order('created_at', { ascending: false })
+              .limit(1000)
+          : Promise.resolve({ data: [], error: null }),
+        kotRows.length === 0
+          ? supabase
+              .from('kots')
+              .select('*')
+              .or(ownerOrOrg)
+              .order('created_at', { ascending: true })
+              .limit(1000)
+          : Promise.resolve({ data: [], error: null }),
+      ]);
+
+      if (!settingsData && anySettings.data) {
+        settingsData = anySettings.data as Record<string, unknown>;
+        if (settingsData.id && String(settingsData.outlet_id || '') !== scope.outletId) {
+          rescuedSettingsIds.push(String(settingsData.id));
+        }
+      }
+      if (Array.isArray(anyMenu.data) && anyMenu.data.length > 0) {
+        menuRows = dedupeRowsById(anyMenu.data as Record<string, unknown>[]);
+        for (const r of menuRows) {
+          if (String(r.outlet_id || '') !== scope.outletId) rescuedMenuIds.push(String(r.id));
+        }
+      }
+      if (invRows.length === 0 && Array.isArray(anyInv.data) && anyInv.data.length > 0) {
+        invRows = dedupeRowsById(anyInv.data as Record<string, unknown>[]);
+        for (const r of invRows) {
+          if (String(r.outlet_id || '') !== scope.outletId) rescuedInvIds.push(String(r.id));
+        }
+      }
+      if (Array.isArray(anyOrders.data) && anyOrders.data.length > 0) {
+        orderRows = dedupeRowsById(anyOrders.data as Record<string, unknown>[]);
+        for (const r of orderRows) {
+          if (String(r.outlet_id || '') !== scope.outletId) rescuedOrderIds.push(String(r.id));
+        }
+      }
+      if (kotRows.length === 0 && Array.isArray(anyKots.data) && anyKots.data.length > 0) {
+        kotRows = dedupeRowsById(anyKots.data as Record<string, unknown>[]);
+        for (const r of kotRows) {
+          if (String(r.outlet_id || '') !== scope.outletId) rescuedKotIds.push(String(r.id));
+        }
+      }
+    }
+
+    if (
+      rescuedSettingsIds.length > 0 ||
+      rescuedMenuIds.length > 0 ||
+      rescuedInvIds.length > 0 ||
+      rescuedOrderIds.length > 0 ||
+      rescuedKotIds.length > 0
+    ) {
+      void backfillRescuedRowsToOutlet(scope, {
+        settingsIds: rescuedSettingsIds,
+        menuIds: rescuedMenuIds,
+        invIds: rescuedInvIds,
+        orderIds: rescuedOrderIds,
+        kotIds: rescuedKotIds,
+      });
+    }
+  }
+
+  if (settingsData?.id) {
+    resolvedSettingsIdMap.set(getScopeKey(scope), String(settingsData.id));
+  }
+
+  const hasAnyData =
+    menuRows.length > 0 ||
+    orderRows.length > 0 ||
+    invRows.length > 0 ||
+    kotRows.length > 0;
+
+  if (!settingsData && !hasAnyData) {
     return null; // Brand-new outlet — initialize blank settings
   }
 
-  const s = settingsRes.data as Record<string, unknown>;
+  const s = settingsData ?? {};
   const rawPrinterObj =
     s.printer_settings && typeof s.printer_settings === 'object'
       ? ({ ...(s.printer_settings as Record<string, unknown>) } as Record<string, unknown>)
@@ -529,8 +791,8 @@ export async function fetchFullStateFromSupabase(
 
   const todayStamp = getLocalDateStamp();
   const isSameDay = String(s.date_stamp || '') === todayStamp;
-  const orders = (ordersRes.data || []).map((r) => fromOrderRow(r as Record<string, unknown>));
-  const kots = (kotsRes.data || []).map((r) => fromKotRow(r as Record<string, unknown>));
+  const orders = orderRows.map((r) => fromOrderRow(r));
+  const kots = kotRows.map((r) => fromKotRow(r));
   const mergedCounters = mergeDailyCounters(
     todayStamp,
     isSameDay
@@ -568,10 +830,8 @@ export async function fetchFullStateFromSupabase(
       ...printerPatch,
     },
     tables,
-    menu: (menuRes.data || []).map((r) => fromMenuRow(r as Record<string, unknown>)),
-    stockVariables: parseStockVariablesFromRows(
-      (invRes.data || []) as Record<string, unknown>[]
-    ),
+    menu: menuRows.map((r) => fromMenuRow(r)),
+    stockVariables: parseStockVariablesFromRows(invRows),
     invoiceSeq: mergedCounters.invoiceSeq,
     orderSeq: mergedCounters.orderSeq,
     kotSeq: mergedCounters.kotSeq,
@@ -602,12 +862,7 @@ export async function pushFullStateToSupabase(
   const delInv = await supabase.from('inventory_items').delete().eq(column, value);
   if (delInv.error) throw new Error(delInv.error.message);
 
-  const settingsRes = await supabase
-    .from('restaurant_settings')
-    .upsert(toSettingsRow(scope, state));
-  if (settingsRes.error) {
-    throw new Error(settingsRes.error.message);
-  }
+  await upsertSettingsRow(scope, state);
 
   if (state.menu.length > 0) {
     await upsertMenuRows(state.menu.map((m, i) => toMenuRow(scope, m, i)));
@@ -635,15 +890,59 @@ export async function pushFullStateToSupabase(
   }
 }
 
-export async function syncSettingsToSupabase(
+async function upsertSettingsRow(
   scope: TenantScope,
   state: PersistedDemoState
 ): Promise<void> {
   if (!supabase || !scope.ownerId) return;
-  const { error } = await supabase
-    .from('restaurant_settings')
-    .upsert(toSettingsRow(scope, state));
-  if (error) throw new Error(error.message);
+  const row = toSettingsRow(scope, state);
+  const { error } = await supabase.from('restaurant_settings').upsert(row);
+  if (!error) return;
+
+  const isUniqueConflict =
+    error.code === '23505' ||
+    (error.message &&
+      (error.message.includes('duplicate key') ||
+        error.message.includes('idx_restaurant_settings')));
+
+  if (isUniqueConflict) {
+    const existingQuery = scope.outletId
+      ? supabase
+          .from('restaurant_settings')
+          .select('id')
+          .eq('outlet_id', scope.outletId)
+          .limit(1)
+          .maybeSingle()
+      : supabase
+          .from('restaurant_settings')
+          .select('id')
+          .eq('owner_id', scope.ownerId)
+          .is('outlet_id', null)
+          .limit(1)
+          .maybeSingle();
+
+    const { data: existing } = await existingQuery;
+    if (existing?.id) {
+      const existingId = String(existing.id);
+      resolvedSettingsIdMap.set(getScopeKey(scope), existingId);
+      const { id: _ignoredId, ...updateFields } = row;
+      const retry = await supabase
+        .from('restaurant_settings')
+        .update(updateFields)
+        .eq('id', existingId);
+      if (!retry.error) return;
+      throw new Error(retry.error.message);
+    }
+  }
+
+  throw new Error(error.message);
+}
+
+export async function syncSettingsToSupabase(
+  scope: TenantScope,
+  state: PersistedDemoState
+): Promise<void> {
+  await upsertSettingsRow(scope, state);
 }
 
 function chunkArray<T>(items: T[], size = 100): T[][] {
@@ -709,10 +1008,7 @@ export async function syncOrderAndKotsToSupabase(
   kotsToUpsert: LocalKotTicket[] = []
 ): Promise<void> {
   if (!supabase || !scope.ownerId) return;
-  const settingsRes = await supabase
-    .from('restaurant_settings')
-    .upsert(toSettingsRow(scope, state));
-  if (settingsRes.error) throw new Error(settingsRes.error.message);
+  await upsertSettingsRow(scope, state);
   await upsertOrdersRows([toOrderRow(scope, order)]);
   if (kotsToUpsert.length > 0) {
     const kotsRes = await supabase

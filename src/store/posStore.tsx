@@ -248,7 +248,9 @@ function applyCachedDailyCounters(
 function loadState(
   workspaceKey: string,
   defaultProfile?: Partial<RestaurantProfile>,
-  isDemoEngine = false
+  isDemoEngine = false,
+  fallbackOwnerId?: string,
+  isSingleOutlet = false
 ): PersistedDemoState {
   purgeLegacyDemoStorage();
   const key = getStorageKey(workspaceKey);
@@ -257,7 +259,25 @@ function loadState(
       ? createDemoSeedState(defaultProfile, workspaceKey)
       : createBlankState(defaultProfile);
   try {
-    const raw = localStorage.getItem(key);
+    let raw = localStorage.getItem(key);
+    if (!raw && !isDemoEngine && isSingleOutlet && fallbackOwnerId && fallbackOwnerId !== workspaceKey) {
+      const legacyRaw = localStorage.getItem(getStorageKey(fallbackOwnerId));
+      if (legacyRaw) {
+        const legacyParsed = JSON.parse(legacyRaw) as PersistedDemoState;
+        if (
+          legacyParsed &&
+          legacyParsed.version === 2 &&
+          Array.isArray(legacyParsed.orders) &&
+          (legacyParsed.menu?.length > 0 ||
+            legacyParsed.orders.length > 0 ||
+            legacyParsed.tables?.length > 0 ||
+            legacyParsed.stockVariables?.length > 0)
+        ) {
+          raw = legacyRaw;
+          localStorage.setItem(key, legacyRaw);
+        }
+      }
+    }
     if (!raw) {
       const initial = applyCachedDailyCounters(workspaceKey, createInitial());
       localStorage.setItem(key, JSON.stringify(initial));
@@ -462,6 +482,7 @@ export const PosStoreProvider: React.FC<{
   ownerId: string;
   organizationId?: string | null;
   outletId?: string | null;
+  isSingleOutlet?: boolean;
   isDemoEngine?: boolean;
   defaultProfile?: Partial<RestaurantProfile>;
   children: React.ReactNode;
@@ -469,6 +490,7 @@ export const PosStoreProvider: React.FC<{
   ownerId,
   organizationId = null,
   outletId = null,
+  isSingleOutlet = false,
   isDemoEngine = false,
   defaultProfile,
   children,
@@ -480,7 +502,7 @@ export const PosStoreProvider: React.FC<{
   const workspaceKey = outletId || ownerId;
 
   const [state, setState] = useState<PersistedDemoState>(() =>
-    loadState(workspaceKey, defaultProfile, isDemoEngine)
+    loadState(workspaceKey, defaultProfile, isDemoEngine, ownerId, isSingleOutlet)
   );
   const [demoResetting, setDemoResetting] = useState<boolean>(false);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
@@ -512,9 +534,9 @@ export const PosStoreProvider: React.FC<{
   useEffect(() => {
     if (prevWorkspaceKeyRef.current !== workspaceKey) {
       prevWorkspaceKeyRef.current = workspaceKey;
-      setState(loadState(workspaceKey, defaultProfile, isDemoEngine));
+      setState(loadState(workspaceKey, defaultProfile, isDemoEngine, ownerId, isSingleOutlet));
     }
-  }, [workspaceKey, defaultProfile, isDemoEngine]);
+  }, [workspaceKey, defaultProfile, isDemoEngine, ownerId, isSingleOutlet]);
 
   // Reflect backend restaurant profile updates (on login, launch, resume, 30m refresh)
   useEffect(() => {
@@ -628,8 +650,8 @@ export const PosStoreProvider: React.FC<{
           return;
         }
 
-        // 2. Fetch latest authoritative cloud state
-        const remote = await fetchFullStateFromSupabase(scope);
+        // 2. Fetch latest authoritative cloud state (with legacy/single-outlet rescue)
+        const remote = await fetchFullStateFromSupabase(scope, { isSingleOutlet });
         if (
           cancelled ||
           inFlightWritesRef.current > 0 ||
@@ -645,6 +667,13 @@ export const PosStoreProvider: React.FC<{
           localStorage.removeItem(dirtyKey);
         }
 
+        const localState = loadState(workspaceKey, defaultProfile, isDemoEngine, ownerId, isSingleOutlet);
+        const localHasMenuOrOrders = localState.menu.length > 0 || localState.orders.length > 0;
+        const localHasData =
+          localHasMenuOrOrders ||
+          localState.tables.length > 0 ||
+          localState.stockVariables.length > 0;
+
         const isCompletelyEmpty =
           remote !== null &&
           remote.menu.length === 0 &&
@@ -652,7 +681,21 @@ export const PosStoreProvider: React.FC<{
           remote.orders.length === 0 &&
           remote.stockVariables.length === 0;
 
-        if (remote && !(isDemoEngine && isCompletelyEmpty)) {
+        const remoteMissingMenuAndOrders =
+          remote !== null && remote.menu.length === 0 && remote.orders.length === 0;
+
+        if (!isDemoEngine && localHasData && (remote === null || isCompletelyEmpty || (remoteMissingMenuAndOrders && localHasMenuOrOrders))) {
+          // Never wipe non-empty local menu/orders with an empty or uninitialized remote workspace.
+          // Preserve local data and push it to Supabase so backend and device stay in sync.
+          inFlightWritesRef.current += 1;
+          try {
+            await pushFullStateToSupabase(scope, localState);
+          } finally {
+            inFlightWritesRef.current = Math.max(0, inFlightWritesRef.current - 1);
+          }
+          saveState(workspaceKey, localState);
+          if (!cancelled) setState(localState);
+        } else if (remote && !(isDemoEngine && isCompletelyEmpty)) {
           const mergedRemote = applyCachedDailyCounters(workspaceKey, remote);
           const countersAdvancedBeyondRemote =
             mergedRemote.orderSeq > remote.orderSeq ||
@@ -752,7 +795,7 @@ export const PosStoreProvider: React.FC<{
       window.removeEventListener('online', handleBackOnline);
       window.clearInterval(retryTimer);
     };
-  }, [scope, workspaceKey, defaultProfile, isDemoEngine, flushSyncQueue, runCloudWrite]);
+  }, [scope, workspaceKey, defaultProfile, isDemoEngine, ownerId, isSingleOutlet, flushSyncQueue, runCloudWrite]);
 
   useEffect(() => {
     const unsubMulti = multiPrinter.subscribe((snap) => {
@@ -862,7 +905,7 @@ export const PosStoreProvider: React.FC<{
   const commit = useCallback(
     <T,>(updater: (prev: PersistedDemoState) => { next: PersistedDemoState; result: T }): T => {
       writeEpochRef.current += 1;
-      const latest = loadState(workspaceKey, defaultProfile, isDemoEngine);
+      const latest = loadState(workspaceKey, defaultProfile, isDemoEngine, ownerId, isSingleOutlet);
       const { next, result } = updater(latest);
       saveState(workspaceKey, next);
       setState(next);

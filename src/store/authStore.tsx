@@ -455,8 +455,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           fetchSubscriptionMe(userId, token),
         ])
       )
-      .then(([bootRes, subRes]) => {
+      .then(async ([bootRes, subRes]) => {
         if (cancelled) return;
+        if (subRes.status === 'fulfilled') {
+          setSubscriptionCache(subRes.value);
+          setVerifiedOnlineThisSession(true);
+        }
+
         if (bootRes.status === 'fulfilled') {
           saveCachedBootstrap(userId, bootRes.value);
           setBootstrap(bootRes.value);
@@ -465,22 +470,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             bootRes.value.organizations.length === 0 ||
             bootRes.value.organizations.some((org) => !org.subscription && !org.license);
           if (needsFallback) {
-            void fetchSupabaseFallbackOrgs(userId).then((orgs) => {
-              if (!cancelled && orgs.length > 0) setFallbackOrgs(orgs);
-            });
+            const orgs = await fetchSupabaseFallbackOrgs(userId).catch(() => []);
+            if (!cancelled && orgs.length > 0) setFallbackOrgs(orgs);
           }
         } else {
           const err = bootRes.reason;
           const msg = err instanceof Error ? err.message : 'Unable to reach Qubill account service';
           setBootstrapError(msg);
-          void fetchSupabaseFallbackOrgs(userId).then((orgs) => {
-            if (!cancelled && orgs.length > 0) setFallbackOrgs(orgs);
-          });
-        }
-
-        if (subRes.status === 'fulfilled') {
-          setSubscriptionCache(subRes.value);
-          setVerifiedOnlineThisSession(true);
+          const orgs = await fetchSupabaseFallbackOrgs(userId).catch(() => []);
+          if (!cancelled && orgs.length > 0) setFallbackOrgs(orgs);
         }
       })
       .finally(() => {

@@ -1,7 +1,13 @@
 import { Capacitor } from '@capacitor/core';
 import { createClient } from '@supabase/supabase-js';
 import { supabase } from './supabaseClient';
-import type { QubillOrgRole, QubillOrganization, QubillOutlet } from './qubillApi';
+import type {
+  QubillLicense,
+  QubillOrgRole,
+  QubillOrganization,
+  QubillOutlet,
+  QubillSubscription,
+} from './qubillApi';
 
 export interface StaffMember {
   id: string;
@@ -353,6 +359,19 @@ export interface MembershipOverride {
 }
 
 /**
+ * Claims any pending organization_members rows matching the signed-in user's email
+ * by setting user_id = auth.uid(). Best-effort and safe to call repeatedly.
+ */
+export async function claimPendingMemberships(): Promise<void> {
+  if (!supabase) return;
+  try {
+    await supabase.rpc('qubilling_claim_pending_memberships');
+  } catch {
+    // Best-effort; ignore if RPC is not deployed
+  }
+}
+
+/**
  * Claims any pending organization_members invites matching the signed-in user's email
  * and returns the user's current role, active flag, and optional outlet_id restriction.
  */
@@ -362,11 +381,7 @@ export async function fetchMyMembershipOverride(
 ): Promise<MembershipOverride | null> {
   if (!supabase || !organizationId || !userId) return null;
 
-  try {
-    await supabase.rpc('qubilling_claim_pending_memberships');
-  } catch {
-    // Best-effort; ignore if RPC not deployed
-  }
+  await claimPendingMemberships();
 
   const { data, error } = await supabase
     .from('organization_members')
@@ -439,10 +454,13 @@ export async function updateOutlet(
 
 /**
  * Fallback loader when Qubill bootstrap API is unavailable or returns no orgs:
- * reads organizations & outlets directly from Supabase for the signed-in user.
+ * reads organizations, outlets, and subscription/license state directly from Supabase
+ * for the signed-in user (after claiming any pending email-matched staff invites).
  */
 export async function fetchSupabaseFallbackOrgs(userId: string): Promise<QubillOrganization[]> {
   if (!supabase || !userId) return [];
+
+  await claimPendingMemberships();
 
   const [{ data: ownedOrgs }, { data: memberRows }] = await Promise.all([
     supabase
@@ -473,11 +491,41 @@ export async function fetchSupabaseFallbackOrgs(userId: string): Promise<QubillO
   if (allOrgs.length === 0) return [];
 
   const orgIds = allOrgs.map((o) => String(o.id));
-  const { data: outletRows } = await supabase
-    .from('outlets')
-    .select('id, organization_id, name, code, city, address, phone, gstin, state_code, status, is_primary')
-    .in('organization_id', orgIds)
-    .order('is_primary', { ascending: false });
+  const [outletRes, subRes, licRes, settingsRes] = await Promise.all([
+    supabase
+      .from('outlets')
+      .select('id, organization_id, name, code, city, address, phone, gstin, state_code, status, is_primary')
+      .in('organization_id', orgIds)
+      .order('is_primary', { ascending: false }),
+    supabase
+      .from('subscriptions')
+      .select('*')
+      .in('organization_id', orgIds),
+    supabase
+      .from('licenses')
+      .select('*')
+      .in('organization_id', orgIds),
+    supabase
+      .from('restaurant_settings')
+      .select('organization_id, printer_settings')
+      .in('organization_id', orgIds),
+  ]);
+
+  const outletRows = outletRes.data || [];
+  const subRows = (!subRes.error && Array.isArray(subRes.data) ? subRes.data : []) as Record<string, unknown>[];
+  const licRows = (!licRes.error && Array.isArray(licRes.data) ? licRes.data : []) as Record<string, unknown>[];
+  const settingsRows = (!settingsRes.error && Array.isArray(settingsRes.data)
+    ? settingsRes.data
+    : []) as Record<string, unknown>[];
+
+  const isActiveSubStatus = (s: unknown) => {
+    const v = String(s || '').toLowerCase();
+    return v === 'active' || v === 'trial' || v === 'trialing' || v === 'complimentary';
+  };
+  const isActiveLicStatus = (s: unknown) => {
+    const v = String(s || '').toLowerCase();
+    return v === 'active' || v === 'grace';
+  };
 
   return allOrgs.map((org) => {
     const orgId = String(org.id);
@@ -486,9 +534,67 @@ export async function fetchSupabaseFallbackOrgs(userId: string): Promise<QubillO
     const role: QubillOrgRole = isOwner
       ? 'owner'
       : normalizeRole(memberMatch?.role as string | undefined);
-    const outlets = ((outletRows || []) as QubillOutlet[]).filter(
+    const outlets = (outletRows as QubillOutlet[]).filter(
       (out) => String(out.organization_id) === orgId
     );
+
+    const orgSubs = subRows.filter((s) => String(s.organization_id) === orgId);
+    const matchedSub = orgSubs.find((s) => isActiveSubStatus(s.status)) || orgSubs[0] || null;
+
+    const orgLics = licRows.filter((l) => String(l.organization_id) === orgId);
+    const matchedLic =
+      orgLics.find((l) => isActiveLicStatus(l.effective_status ?? l.status)) || orgLics[0] || null;
+
+    // Fallback to synced subscription snapshot in restaurant_settings.printer_settings._org_subscription_sync
+    let syncedSub: QubillSubscription | null = null;
+    let syncedLic: QubillLicense | null = null;
+    const orgSetting = settingsRows.find((r) => {
+      if (String(r.organization_id) !== orgId) return false;
+      const ps = r.printer_settings as Record<string, unknown> | null | undefined;
+      return Boolean(ps && typeof ps === 'object' && ps._org_subscription_sync);
+    });
+    if (orgSetting) {
+      const ps = orgSetting.printer_settings as Record<string, unknown>;
+      const syncObj = ps._org_subscription_sync as Record<string, unknown>;
+      const syncStatus = String(syncObj.status || '').toLowerCase();
+      if (syncObj.subscription && typeof syncObj.subscription === 'object') {
+        syncedSub = syncObj.subscription as QubillSubscription;
+      } else if (isActiveSubStatus(syncStatus)) {
+        syncedSub = {
+          id: `synced-sub-${orgId}`,
+          organization_id: orgId,
+          plan_slug: String(syncObj.plan_name || 'starter').toLowerCase(),
+          billing_cycle: 'monthly',
+          status: syncStatus === 'trial' ? 'trialing' : 'active',
+          trial_started_at: String(syncObj.updated_at || new Date().toISOString()),
+          trial_ends_at: String(syncObj.expires_at || ''),
+          current_period_start: String(syncObj.updated_at || new Date().toISOString()),
+          current_period_end: String(syncObj.expires_at || ''),
+          cancel_at_period_end: false,
+          days_remaining: 30,
+        };
+      }
+      if (syncObj.license && typeof syncObj.license === 'object') {
+        syncedLic = syncObj.license as QubillLicense;
+      } else if (isActiveSubStatus(syncStatus)) {
+        syncedLic = {
+          id: `synced-lic-${orgId}`,
+          organization_id: orgId,
+          entitlement_type: syncStatus === 'trial' ? 'trial' : 'paid',
+          status: 'active',
+          effective_status: 'active',
+          can_bill: true,
+          allow_data_export: true,
+          max_outlets: Number(org.max_outlets || 5),
+          max_devices: Number(org.max_devices || 10),
+          offline_validity_hours: 120,
+          grace_period_days: 5,
+          expires_at: String(syncObj.expires_at || ''),
+          key_id: 'synced',
+        };
+      }
+    }
+
     return {
       id: orgId,
       owner_id: String(org.owner_id || userId),
@@ -502,8 +608,8 @@ export async function fetchSupabaseFallbackOrgs(userId: string): Promise<QubillO
       max_devices: Number(org.max_devices || 10),
       role,
       outlets,
-      subscription: null,
-      license: null,
+      subscription: (matchedSub as unknown as QubillSubscription) || syncedSub,
+      license: (matchedLic as unknown as QubillLicense) || syncedLic,
     };
   });
 }

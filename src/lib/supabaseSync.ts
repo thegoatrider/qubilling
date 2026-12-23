@@ -32,6 +32,61 @@ export interface TenantScope {
   outletId?: string | null;
 }
 
+export interface OrgSubscriptionSyncPayload {
+  status: string;
+  plan_name: string | null;
+  expires_at: string | null;
+  server_time: string;
+  updated_at: string;
+  subscription?: Record<string, unknown> | null;
+  license?: Record<string, unknown> | null;
+}
+
+const orgSubscriptionSyncCache = new Map<string, OrgSubscriptionSyncPayload>();
+
+/**
+ * Persists the organization's active subscription/license snapshot into
+ * restaurant_settings.printer_settings._org_subscription_sync so staff/cashier
+ * logins in the same organization can inherit active billing access even when
+ * the personal /api/subscription/me endpoint returns none.
+ */
+export async function syncOrgSubscriptionToSupabase(
+  organizationId: string,
+  payload: OrgSubscriptionSyncPayload
+): Promise<void> {
+  if (!supabase || !organizationId) return;
+  orgSubscriptionSyncCache.set(organizationId, payload);
+
+  try {
+    const { data: rows, error } = await supabase
+      .from('restaurant_settings')
+      .select('id, printer_settings')
+      .eq('organization_id', organizationId);
+
+    if (error || !rows || rows.length === 0) return;
+
+    await Promise.all(
+      rows.map(async (row) => {
+        const current =
+          row.printer_settings && typeof row.printer_settings === 'object'
+            ? (row.printer_settings as Record<string, unknown>)
+            : {};
+        await supabase!
+          .from('restaurant_settings')
+          .update({
+            printer_settings: {
+              ...current,
+              _org_subscription_sync: payload,
+            },
+          })
+          .eq('id', String(row.id));
+      })
+    );
+  } catch {
+    // Best-effort background sync
+  }
+}
+
 function scopeColumns(scope: TenantScope) {
   return {
     owner_id: scope.ownerId,
@@ -380,6 +435,9 @@ function toSettingsRow(scope: TenantScope, state: PersistedDemoState) {
     printer_settings: {
       ...state.printer,
       _tables: state.tables,
+      ...(scope.organizationId && orgSubscriptionSyncCache.has(scope.organizationId)
+        ? { _org_subscription_sync: orgSubscriptionSyncCache.get(scope.organizationId) }
+        : {}),
     },
     date_stamp: state.dateStamp,
     invoice_seq: state.invoiceSeq,
@@ -452,6 +510,17 @@ export async function fetchFullStateFromSupabase(
       : {};
   const tables = normalizeTables(rawPrinterObj._tables);
   delete rawPrinterObj._tables;
+  if (
+    scope.organizationId &&
+    rawPrinterObj._org_subscription_sync &&
+    typeof rawPrinterObj._org_subscription_sync === 'object'
+  ) {
+    orgSubscriptionSyncCache.set(
+      scope.organizationId,
+      rawPrinterObj._org_subscription_sync as OrgSubscriptionSyncPayload
+    );
+  }
+  delete rawPrinterObj._org_subscription_sync;
   const printerPatch = rawPrinterObj as Partial<PrinterSettings>;
   const kotSeqRaw =
     s.kot_seq && typeof s.kot_seq === 'object'

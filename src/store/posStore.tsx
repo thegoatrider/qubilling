@@ -426,6 +426,11 @@ export function findOpenHeldOrderForSlot(
   );
 }
 
+export function formatTakeawayLabel(slotKey?: string): string {
+  const match = slotKey?.match(/^takeaway-(\d+)$/);
+  return match ? `Takeaway #${match[1]}` : 'Takeaway';
+}
+
 /**
  * Returns true when a dine-in table is occupied (has an open held bill whose KOT
  * has been saved and whose final bill has not yet been printed/completed).
@@ -1359,7 +1364,7 @@ export const PosStoreProvider: React.FC<{
             : undefined;
         const tableLabel =
           params.orderType === 'takeaway'
-            ? 'Takeaway'
+            ? formatTakeawayLabel(params.slotKey)
             : matchedTable?.label || `Table ${params.tableNumber ?? 1}`;
 
         const bill = calculateOrderBill(params.items, prev.pricing, params.discount, params.tipPaise ?? 0);
@@ -1526,7 +1531,7 @@ export const PosStoreProvider: React.FC<{
             : undefined;
         const tableLabel =
           params.orderType === 'takeaway'
-            ? 'Takeaway'
+            ? formatTakeawayLabel(params.slotKey)
             : matchedTable?.label || `Table ${params.tableNumber ?? 1}`;
 
         const bill = calculateOrderBill(params.items, prev.pricing, params.discount, params.tipPaise ?? 0);

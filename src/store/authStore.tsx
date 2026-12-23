@@ -20,11 +20,13 @@ import {
 } from '../lib/qubillApi';
 import { getRolePermissions, type RolePermissions } from '../lib/roleAccess';
 import {
+  claimPendingMemberships,
   ensureOrganizationAndOutlet,
   fetchMyMembershipOverride,
   fetchSupabaseFallbackOrgs,
   type MembershipOverride,
 } from '../lib/staffService';
+import { syncOrgSubscriptionToSupabase } from '../lib/supabaseSync';
 import {
   clearCachedSubscription,
   evaluateSubscriptionAccess,
@@ -350,12 +352,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setBootstrapLoading(true);
     setBootstrapError(null);
     try {
+      await claimPendingMemberships();
       const data = await fetchQubillBootstrap(accessToken);
       saveCachedBootstrap(userId, data);
       setBootstrap(data);
+      const needsFallback =
+        data.organizations.length === 0 ||
+        data.organizations.some((org) => !org.subscription && !org.license);
+      if (needsFallback) {
+        const orgs = await fetchSupabaseFallbackOrgs(userId);
+        if (orgs.length > 0) setFallbackOrgs(orgs);
+      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Unable to reach Qubill account service';
       setBootstrapError(msg);
+      const orgs = await fetchSupabaseFallbackOrgs(userId).catch(() => []);
+      if (orgs.length > 0) setFallbackOrgs(orgs);
     } finally {
       setBootstrapLoading(false);
     }
@@ -370,6 +382,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     setSubscriptionChecking(true);
     try {
+      await claimPendingMemberships();
       const [subResult, bootResult] = await Promise.allSettled([
         fetchSubscriptionMe(userId, accessToken),
         fetchQubillBootstrap(accessToken),
@@ -383,6 +396,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         saveCachedBootstrap(userId, bootResult.value);
         setBootstrap(bootResult.value);
         setBootstrapError(null);
+        const needsFallback =
+          bootResult.value.organizations.length === 0 ||
+          bootResult.value.organizations.some((org) => !org.subscription && !org.license);
+        if (needsFallback) {
+          void fetchSupabaseFallbackOrgs(userId).then((orgs) => {
+            if (orgs.length > 0) setFallbackOrgs(orgs);
+          });
+        }
+      } else {
+        void fetchSupabaseFallbackOrgs(userId).then((orgs) => {
+          if (orgs.length > 0) setFallbackOrgs(orgs);
+        });
       }
     } finally {
       setSubscriptionChecking(false);
@@ -423,17 +448,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setBootstrapError(null);
     setSubscriptionChecking(true);
 
-    void Promise.allSettled([
-      fetchQubillBootstrap(token),
-      fetchSubscriptionMe(userId, token),
-    ])
+    void claimPendingMemberships()
+      .then(() =>
+        Promise.allSettled([
+          fetchQubillBootstrap(token),
+          fetchSubscriptionMe(userId, token),
+        ])
+      )
       .then(([bootRes, subRes]) => {
         if (cancelled) return;
         if (bootRes.status === 'fulfilled') {
           saveCachedBootstrap(userId, bootRes.value);
           setBootstrap(bootRes.value);
           setBootstrapError(null);
-          if (bootRes.value.organizations.length === 0) {
+          const needsFallback =
+            bootRes.value.organizations.length === 0 ||
+            bootRes.value.organizations.some((org) => !org.subscription && !org.license);
+          if (needsFallback) {
             void fetchSupabaseFallbackOrgs(userId).then((orgs) => {
               if (!cancelled && orgs.length > 0) setFallbackOrgs(orgs);
             });
@@ -583,7 +614,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const organizations = useMemo(() => {
     const bootOrgs = bootstrap?.organizations ?? [];
-    const rawOrgs = bootOrgs.length > 0 ? bootOrgs : fallbackOrgs;
+    const fallbackById = new Map(fallbackOrgs.map((org) => [org.id, org]));
+    const rawOrgs =
+      bootOrgs.length > 0
+        ? bootOrgs.map((org) => {
+            if (org.subscription || org.license) return org;
+            const fb = fallbackById.get(org.id);
+            if (!fb) return org;
+            return {
+              ...org,
+              subscription: org.subscription ?? fb.subscription,
+              license: org.license ?? fb.license,
+            };
+          })
+        : fallbackOrgs;
     if (!membershipOverride?.outlet_id) return rawOrgs;
     return rawOrgs.map((org) => {
       const assigned = org.outlets.filter((o) => o.id === membershipOverride.outlet_id);
@@ -731,6 +775,49 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!activeOrg?.license) return true;
     return activeOrg.license.can_bill !== false;
   }, [isDemoEngine, subscriptionAccess.allowed, effectiveSubscriptionCache, activeOrg]);
+
+  const lastSyncedOrgSubKeyRef = useRef<string>('');
+  useEffect(() => {
+    if (isDemoEngine || !activeOrg?.id) return;
+    const isAuthoritative =
+      isOrgOwner ||
+      activeRole === 'admin' ||
+      subscriptionCache?.status === 'active' ||
+      subscriptionCache?.status === 'trial';
+    if (!isAuthoritative) return;
+    if (
+      !effectiveSubscriptionCache ||
+      (effectiveSubscriptionCache.status !== 'active' &&
+        effectiveSubscriptionCache.status !== 'trial')
+    ) {
+      return;
+    }
+
+    const syncKey = `${activeOrg.id}:${effectiveSubscriptionCache.status}:${effectiveSubscriptionCache.expires_at || ''}`;
+    if (lastSyncedOrgSubKeyRef.current === syncKey) return;
+    lastSyncedOrgSubKeyRef.current = syncKey;
+
+    void syncOrgSubscriptionToSupabase(activeOrg.id, {
+      status: effectiveSubscriptionCache.status,
+      plan_name: effectiveSubscriptionCache.plan_name,
+      expires_at: effectiveSubscriptionCache.expires_at,
+      server_time: effectiveSubscriptionCache.server_time,
+      updated_at: new Date().toISOString(),
+      subscription: activeOrg.subscription
+        ? (activeOrg.subscription as unknown as Record<string, unknown>)
+        : null,
+      license: activeOrg.license
+        ? (activeOrg.license as unknown as Record<string, unknown>)
+        : null,
+    });
+  }, [
+    isDemoEngine,
+    activeOrg,
+    isOrgOwner,
+    activeRole,
+    subscriptionCache?.status,
+    effectiveSubscriptionCache,
+  ]);
 
   const signIn = useCallback(async (email: string, password: string) => {
     if (!supabase) {

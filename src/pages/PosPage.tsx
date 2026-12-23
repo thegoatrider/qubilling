@@ -42,7 +42,7 @@ import { applyPrintPageCssVars, resolveActiveFallbackSpec } from '../lib/printer
 import { buildKotPrintJob, buildReceiptPrintJob } from '../lib/printJobBuilders';
 import { triggerHaptic } from '../lib/haptics';
 import { playKotPrintSound } from '../lib/soundEffects';
-import { usePosStore, type PosBillLineInput } from '../store/posStore';
+import { formatTakeawayLabel, usePosStore, type PosBillLineInput } from '../store/posStore';
 import { useAuth } from '../store/authStore';
 import { ModifierModal } from '../components/ModifierModal';
 import { ThermalPrintModal } from '../components/ThermalPrintModal';
@@ -235,11 +235,12 @@ export const PosPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [customizingItem, setCustomizingItem] = useState<MenuItem | null>(null);
 
-  // Active slot selector: Dynamic Tables or Takeaway
+  // Active slot selector: Dynamic Tables or Takeaway (supports multiple concurrent takeaway slots)
   const [orderType, setOrderType] = useState<'dine_in' | 'takeaway'>('dine_in');
   const [selectedTable, setSelectedTable] = useState<number>(
     () => state.tables[0]?.number ?? 1
   );
+  const [selectedTakeawaySlot, setSelectedTakeawaySlot] = useState<string>('takeaway-1');
 
   // Keep selectedTable valid if tables are added/deleted from Admin
   useEffect(() => {
@@ -254,7 +255,13 @@ export const PosPage: React.FC = () => {
     return found ? found.label : `Table ${selectedTable}`;
   }, [state.tables, selectedTable]);
 
-  const activeSlotKey = orderType === 'takeaway' ? 'takeaway' : `table-${selectedTable}`;
+  const activeTakeawayLabel = useMemo(
+    () => formatTakeawayLabel(selectedTakeawaySlot),
+    [selectedTakeawaySlot]
+  );
+
+  const activeSlotKey =
+    orderType === 'takeaway' ? selectedTakeawaySlot : `table-${selectedTable}`;
 
   // Per-slot local draft edits (preserved when switching between tables/takeaway)
   const [draftCartsBySlot, setDraftCartsBySlot] = useState<Record<string, CartLine[]>>({});
@@ -262,7 +269,6 @@ export const PosPage: React.FC = () => {
   const [draftCustomersBySlot, setDraftCustomersBySlot] = useState<
     Record<string, { name: string; phone: string }>
   >({});
-  const [customerError, setCustomerError] = useState('');
 
   // Discount state
   const [showDiscount, setShowDiscount] = useState(false);
@@ -357,7 +363,6 @@ export const PosPage: React.FC = () => {
       : activeOpenOrder?.customerPhone || '';
 
   const setActiveCustomer = (patch: Partial<{ name: string; phone: string }>) => {
-    setCustomerError('');
     setDraftCustomersBySlot((prev) => {
       const current = prev[activeSlotKey] ?? {
         name: activeOpenOrder?.customerName || '',
@@ -408,7 +413,6 @@ export const PosPage: React.FC = () => {
       delete next[slotKey];
       return next;
     });
-    setCustomerError('');
   };
 
   const pendingGuestOrders = useMemo(
@@ -647,25 +651,9 @@ export const PosPage: React.FC = () => {
     }, 60);
   };
 
-  const validateCustomerInfo = (): boolean => {
-    const cleanName = customerName.trim();
-    const phoneDigits = customerPhone.replace(/\D/g, '');
-    if (!cleanName) {
-      setCustomerError('Customer name is required before sending KOT or completing the bill.');
-      return false;
-    }
-    if (phoneDigits.length < 10) {
-      setCustomerError('Valid 10-digit customer phone number is required.');
-      return false;
-    }
-    setCustomerError('');
-    return true;
-  };
-
   // Save Bill -> saves/updates the single open bill for this table/takeaway & prints KOT(s) directly
   const handleSaveBill = async () => {
     if (!canBill || cart.length === 0) return;
-    if (!validateCustomerInfo()) return;
 
     triggerHaptic('success');
     playKotPrintSound();
@@ -699,7 +687,6 @@ export const PosPage: React.FC = () => {
   // Complete Order -> does NOT print KOT; consolidates & prints GST Bill directly and closes table/takeaway
   const handleCompleteOrder = async () => {
     if (!canBill || !rolePermissions.canSettlePayments || cart.length === 0) return;
-    if (!validateCustomerInfo()) return;
     if (activeDiscount && !discountReason.trim()) {
       setDiscountError('Please enter a discount reason.');
       return;
@@ -795,6 +782,7 @@ export const PosPage: React.FC = () => {
     setConfirmVoid(false);
     if (order.orderType === 'takeaway') {
       setOrderType('takeaway');
+      setSelectedTakeawaySlot(order.slotKey || 'takeaway');
     } else {
       setOrderType('dine_in');
       setSelectedTable(order.tableNumber ?? 1);
@@ -855,7 +843,50 @@ export const PosPage: React.FC = () => {
     },
   ];
 
-  const takeawayHasOpenBill = openHeldBySlot.has('takeaway');
+  const openTakeawayOrders = useMemo(
+    () => openHeldOrders.filter((o) => o.orderType === 'takeaway'),
+    [openHeldOrders]
+  );
+
+  const takeawaySlots = useMemo(() => {
+    const slotSet = new Set<string>();
+    for (const o of openTakeawayOrders) {
+      slotSet.add(o.slotKey || 'takeaway');
+    }
+    for (const [key, lines] of Object.entries(draftCartsBySlot)) {
+      if (key.startsWith('takeaway') && lines.length > 0) {
+        slotSet.add(key);
+      }
+    }
+    slotSet.add(selectedTakeawaySlot);
+
+    const parseNum = (s: string) => {
+      const m = s.match(/^takeaway-(\d+)$/);
+      return m ? Number(m[1]) : 0;
+    };
+    return Array.from(slotSet).sort((a, b) => parseNum(a) - parseNum(b));
+  }, [openTakeawayOrders, draftCartsBySlot, selectedTakeawaySlot]);
+
+  const handleNewTakeawayOrder = () => {
+    setConfirmVoid(false);
+    const currentOpen = openHeldBySlot.get(selectedTakeawaySlot);
+    const currentDraftLen = draftCartsBySlot[selectedTakeawaySlot]?.length ?? 0;
+    if (!currentOpen && currentDraftLen === 0 && orderType === 'takeaway') {
+      return;
+    }
+    let maxNum = 0;
+    for (const slot of takeawaySlots) {
+      const m = slot.match(/^takeaway-(\d+)$/);
+      if (m) {
+        maxNum = Math.max(maxNum, Number(m[1]));
+      } else if (slot === 'takeaway') {
+        maxNum = Math.max(maxNum, 1);
+      }
+    }
+    const nextSlot = `takeaway-${maxNum + 1}`;
+    setOrderType('takeaway');
+    setSelectedTakeawaySlot(nextSlot);
+  };
 
   // Billing Panel JSX reused for desktop sidebar & mobile slide-up sheet
   // (Dine-In/Takeaway and Table selection now live at the top of the main menu!)
@@ -868,7 +899,7 @@ export const PosPage: React.FC = () => {
             <div className="flex items-center gap-2">
               <h2 className="text-sm font-extrabold text-zinc-900">Bill Summary</h2>
               <span className="rounded-lg bg-orange-50 px-2 py-0.5 text-xs font-bold text-[#C2410C]">
-                {orderType === 'takeaway' ? 'Takeaway' : activeTableLabel}
+                {orderType === 'takeaway' ? activeTakeawayLabel : activeTableLabel}
               </span>
               {activeOpenOrder && orderType === 'dine_in' && (
                 <span className="rounded-lg bg-amber-100 px-2 py-0.5 text-[11px] font-extrabold uppercase tracking-wide text-amber-900">
@@ -909,7 +940,7 @@ export const PosPage: React.FC = () => {
               <p className="mt-0.5 text-[11px] text-orange-900/80">
                 {activeOpenOrder.orderType === 'dine_in'
                   ? 'KOT saved, bill not printed yet — new orders cannot start on this table. Add items or Complete Order to free table.'
-                  : 'Single running bill — add more items or Complete Order to close.'}
+                  : 'Open takeaway bill — add more items or Complete Order to close.'}
               </p>
             </div>
             {rolePermissions.canVoidBills && (confirmVoid ? (
@@ -959,7 +990,7 @@ export const PosPage: React.FC = () => {
             <p className="text-sm font-semibold text-zinc-700">No items in current bill</p>
             <p className="mt-1 max-w-[230px] text-xs text-stone-500">
               Tap + on menu items for{' '}
-              {orderType === 'takeaway' ? 'Takeaway' : activeTableLabel}, then Save
+              {orderType === 'takeaway' ? activeTakeawayLabel : activeTableLabel}, then Save
               Bill (KOT) or Complete Order.
             </p>
           </div>
@@ -1050,14 +1081,14 @@ export const PosPage: React.FC = () => {
 
       {/* Customer + Discount + Totals + Payment + Save Bill / Complete Order Footer */}
       <div className="border-t border-stone-200 bg-stone-50/70 p-4">
-        {/* Mandatory Customer Name & Phone */}
+        {/* Optional Customer Name & Phone */}
         <div className="mb-3 rounded-xl border border-stone-200 bg-white p-2.5">
           <div className="mb-1.5 flex items-center justify-between">
             <span className="text-[11px] font-bold tracking-wide text-stone-600 uppercase">
-              Customer Details <span className="text-red-600">*</span>
+              Customer Details
             </span>
             <span className="text-[10px] font-medium text-stone-400">
-              Required for KOT &amp; Bill
+              Optional
             </span>
           </div>
           <div className="grid grid-cols-2 gap-2">
@@ -1065,7 +1096,7 @@ export const PosPage: React.FC = () => {
               type="text"
               value={customerName}
               onChange={(e) => setActiveCustomer({ name: e.target.value })}
-              placeholder="Customer name *"
+              placeholder="Customer name (optional)"
               aria-label="Customer name"
               className="h-9 min-w-0 rounded-lg border border-stone-200 bg-stone-50/60 px-2.5 text-xs font-medium text-zinc-900 outline-none focus:border-[#C2410C] focus:bg-white"
             />
@@ -1074,14 +1105,11 @@ export const PosPage: React.FC = () => {
               inputMode="tel"
               value={customerPhone}
               onChange={(e) => setActiveCustomer({ phone: e.target.value })}
-              placeholder="Phone (10 digits) *"
+              placeholder="Phone number (optional)"
               aria-label="Customer phone number"
               className="h-9 min-w-0 rounded-lg border border-stone-200 bg-stone-50/60 px-2.5 text-xs font-medium text-zinc-900 tabular-nums outline-none focus:border-[#C2410C] focus:bg-white"
             />
           </div>
-          {customerError && (
-            <p className="mt-1.5 text-[11px] font-semibold text-red-600">{customerError}</p>
-          )}
         </div>
 
         {/* Discount Toggle & Editor */}
@@ -1459,20 +1487,24 @@ export const PosPage: React.FC = () => {
                   setOrderType('takeaway');
                   setConfirmVoid(false);
                 }}
-                className={`relative min-h-[38px] rounded-lg px-3.5 text-xs font-bold transition ${
+                className={`relative flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 text-xs font-bold transition ${
                   orderType === 'takeaway'
                     ? 'bg-[#C2410C] text-white shadow-xs'
                     : 'text-stone-600 hover:text-zinc-900'
                 }`}
               >
-                Takeaway
-                {takeawayHasOpenBill && (
+                <span>Takeaway</span>
+                {openTakeawayOrders.length > 0 && (
                   <span
-                    title="Open saved takeaway bill"
-                    className={`ml-1.5 inline-block h-2 w-2 rounded-full ${
-                      orderType === 'takeaway' ? 'bg-white' : 'bg-[#C2410C]'
+                    title={`${openTakeawayOrders.length} open takeaway ${openTakeawayOrders.length === 1 ? 'bill' : 'bills'}`}
+                    className={`inline-flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[10px] font-extrabold tabular-nums ${
+                      orderType === 'takeaway'
+                        ? 'bg-white/25 text-white'
+                        : 'bg-[#C2410C] text-white'
                     }`}
-                  />
+                  >
+                    {openTakeawayOrders.length}
+                  </span>
                 )}
               </button>
             </div>
@@ -1552,11 +1584,75 @@ export const PosPage: React.FC = () => {
             )}
 
             {orderType === 'takeaway' && (
-              <span className="text-xs font-semibold text-stone-500">
-                {takeawayHasOpenBill
-                  ? 'Viewing open Takeaway bill — add items or Complete Order'
-                  : 'Takeaway counter order — select items below'}
-              </span>
+              <div className="flex flex-1 items-center gap-1.5 overflow-x-auto py-0.5">
+                {takeawaySlots.map((slot) => {
+                  const active = selectedTakeawaySlot === slot;
+                  const openOrder = openHeldBySlot.get(slot);
+                  const draftCount = (draftCartsBySlot[slot] || []).reduce(
+                    (sum, l) => sum + l.quantity,
+                    0
+                  );
+                  const shortLabel = slot.match(/^takeaway-(\d+)$/)
+                    ? `TA #${slot.match(/^takeaway-(\d+)$/)![1]}`
+                    : 'TA';
+                  return (
+                    <button
+                      key={slot}
+                      type="button"
+                      onClick={() => {
+                        setSelectedTakeawaySlot(slot);
+                        setConfirmVoid(false);
+                      }}
+                      title={
+                        openOrder
+                          ? `${formatTakeawayLabel(slot)} (${openOrder.orderNumber}) — tap to view/add items or complete bill`
+                          : `Select ${formatTakeawayLabel(slot)}`
+                      }
+                      className={`relative flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl px-2.5 text-sm font-bold transition tabular-nums ${
+                        active
+                          ? openOrder
+                            ? 'bg-[#C2410C] text-white shadow-xs ring-2 ring-amber-400/70'
+                            : 'bg-[#C2410C] text-white shadow-xs'
+                          : openOrder
+                          ? 'border-2 border-amber-500/80 bg-amber-50 text-amber-900 hover:bg-amber-100/80'
+                          : 'border border-stone-200 bg-white text-stone-700 hover:border-stone-300 hover:bg-stone-50'
+                      }`}
+                    >
+                      <span>{shortLabel}</span>
+                      {openOrder && (
+                        <span
+                          className={`rounded-md px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wide ${
+                            active
+                              ? 'bg-white/20 text-white'
+                              : 'bg-amber-500/20 text-amber-900'
+                          }`}
+                        >
+                          Open
+                        </span>
+                      )}
+                      {!openOrder && draftCount > 0 && (
+                        <span
+                          className={`rounded-md px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums ${
+                            active
+                              ? 'bg-white/20 text-white'
+                              : 'bg-stone-100 text-stone-700'
+                          }`}
+                        >
+                          {draftCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={handleNewTakeawayOrder}
+                  className="flex h-10 shrink-0 items-center gap-1 rounded-xl border border-dashed border-stone-300 bg-white px-3 text-xs font-bold text-stone-700 transition hover:border-[#C2410C] hover:text-[#C2410C]"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>New Takeaway</span>
+                </button>
+              </div>
             )}
           </div>
 
@@ -1947,7 +2043,7 @@ export const PosPage: React.FC = () => {
               {totalItemCount}
             </span>
             <span className="text-sm font-bold">
-              {orderType === 'takeaway' ? 'Takeaway' : activeTableLabel}
+              {orderType === 'takeaway' ? activeTakeawayLabel : activeTableLabel}
               {activeOpenOrder
                 ? orderType === 'dine_in'
                   ? ' (Occupied)'

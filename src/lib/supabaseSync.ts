@@ -499,9 +499,7 @@ export async function fetchFullStateFromSupabase(
       ...printerPatch,
     },
     tables,
-    menu: (menuRes.data || [])
-      .map((r) => fromMenuRow(r as Record<string, unknown>))
-      .filter((item) => item.guestAvailable !== false),
+    menu: (menuRes.data || []).map((r) => fromMenuRow(r as Record<string, unknown>)),
     stockVariables: parseStockVariablesFromRows(
       (invRes.data || []) as Record<string, unknown>[]
     ),
@@ -552,17 +550,19 @@ export async function pushFullStateToSupabase(
         v.entries.map((entry) => toStockSpendEntryRow(scope, v.id, entry))
       ),
     ];
-    const invRes = await supabase.from('inventory_items').upsert(rows);
-    if (invRes.error) throw new Error(invRes.error.message);
+    for (const chunk of chunkArray(rows, 100)) {
+      const invRes = await supabase.from('inventory_items').upsert(chunk);
+      if (invRes.error) throw new Error(invRes.error.message);
+    }
   }
   if (state.orders.length > 0) {
     await upsertOrdersRows(state.orders.map((o) => toOrderRow(scope, o)));
   }
   if (state.kots.length > 0) {
-    const kotsRes = await supabase
-      .from('kots')
-      .upsert(state.kots.map((k) => toKotRow(scope, k)));
-    if (kotsRes.error) throw new Error(kotsRes.error.message);
+    for (const chunk of chunkArray(state.kots.map((k) => toKotRow(scope, k)), 100)) {
+      const kotsRes = await supabase.from('kots').upsert(chunk);
+      if (kotsRes.error) throw new Error(kotsRes.error.message);
+    }
   }
 }
 
@@ -577,47 +577,60 @@ export async function syncSettingsToSupabase(
   if (error) throw new Error(error.message);
 }
 
+function chunkArray<T>(items: T[], size = 100): T[][] {
+  if (items.length <= size) return items.length > 0 ? [items] : [];
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
+
 /**
- * Upserts menu_items rows and gracefully falls back if the remote `menu_items`
+ * Upserts menu_items rows in chunks and gracefully falls back if the remote `menu_items`
  * table does not yet have `has_half` / `half_price_paise` from migration 202612050001.
  */
 async function upsertMenuRows(
   rows: ReturnType<typeof toMenuRow>[]
 ): Promise<void> {
   if (!supabase || rows.length === 0) return;
-  const { error } = await supabase.from('menu_items').upsert(rows);
-  if (!error) return;
-  if (
-    error.message &&
-    (error.message.includes('has_half') || error.message.includes('half_price_paise'))
-  ) {
-    const legacyRows = rows.map(
-      ({ has_half: _hasHalf, half_price_paise: _halfPrice, ...rest }) => rest
-    );
-    const retry = await supabase.from('menu_items').upsert(legacyRows);
-    if (retry.error) throw new Error(retry.error.message);
-    return;
+  for (const chunk of chunkArray(rows, 100)) {
+    const { error } = await supabase.from('menu_items').upsert(chunk);
+    if (!error) continue;
+    if (
+      error.message &&
+      (error.message.includes('has_half') || error.message.includes('half_price_paise'))
+    ) {
+      const legacyRows = chunk.map(
+        ({ has_half: _hasHalf, half_price_paise: _halfPrice, ...rest }) => rest
+      );
+      const retry = await supabase.from('menu_items').upsert(legacyRows);
+      if (retry.error) throw new Error(retry.error.message);
+      continue;
+    }
+    throw new Error(error.message);
   }
-  throw new Error(error.message);
 }
 
 /**
- * Upserts order rows and gracefully falls back if the remote `orders` table
+ * Upserts order rows in chunks and gracefully falls back if the remote `orders` table
  * does not yet have the `tip_paise` column from migration 202612050001.
  */
 async function upsertOrdersRows(
   rows: ReturnType<typeof toOrderRow>[]
 ): Promise<void> {
   if (!supabase || rows.length === 0) return;
-  const { error } = await supabase.from('orders').upsert(rows);
-  if (!error) return;
-  if (error.message && error.message.includes('tip_paise')) {
-    const legacyRows = rows.map(({ tip_paise: _tip, ...rest }) => rest);
-    const retry = await supabase.from('orders').upsert(legacyRows);
-    if (retry.error) throw new Error(retry.error.message);
-    return;
+  for (const chunk of chunkArray(rows, 100)) {
+    const { error } = await supabase.from('orders').upsert(chunk);
+    if (!error) continue;
+    if (error.message && error.message.includes('tip_paise')) {
+      const legacyRows = chunk.map(({ tip_paise: _tip, ...rest }) => rest);
+      const retry = await supabase.from('orders').upsert(legacyRows);
+      if (retry.error) throw new Error(retry.error.message);
+      continue;
+    }
+    throw new Error(error.message);
   }
-  throw new Error(error.message);
 }
 
 export async function syncOrderAndKotsToSupabase(
@@ -663,10 +676,30 @@ export async function syncMenuReplaceToSupabase(
 ): Promise<void> {
   if (!supabase || !scope.ownerId) return;
   const { column, value } = getScopeFilterColumn(scope);
-  const delRes = await supabase.from('menu_items').delete().eq(column, value);
-  if (delRes.error) throw new Error(delRes.error.message);
-  if (menu.length > 0) {
-    await upsertMenuRows(menu.map((m, i) => toMenuRow(scope, m, i)));
+  if (menu.length === 0) {
+    const delRes = await supabase.from('menu_items').delete().eq(column, value);
+    if (delRes.error) throw new Error(delRes.error.message);
+    return;
+  }
+
+  // Upsert new/updated menu items FIRST so a transient failure never leaves the remote menu empty.
+  await upsertMenuRows(menu.map((m, i) => toMenuRow(scope, m, i)));
+
+  const existingRes = await supabase.from('menu_items').select('id').eq(column, value);
+  if (existingRes.error) throw new Error(existingRes.error.message);
+
+  const keepIds = new Set(menu.map((m) => m.id));
+  const staleIds = (existingRes.data || [])
+    .map((r) => String((r as { id: string }).id))
+    .filter((id) => !keepIds.has(id));
+
+  for (const idChunk of chunkArray(staleIds, 100)) {
+    const delRes = await supabase
+      .from('menu_items')
+      .delete()
+      .eq(column, value)
+      .in('id', idChunk);
+    if (delRes.error) throw new Error(delRes.error.message);
   }
 }
 
@@ -827,7 +860,7 @@ export function subscribeToSupabaseChanges(
     .on('postgres_changes', { event: '*', schema: 'public', table: 'kots', filter }, trigger)
     .subscribe();
 
-  const stopFallbackPoller = createVisibilityAwarePoller(30_000, onRemoteChange);
+  const stopFallbackPoller = createVisibilityAwarePoller(15_000, onRemoteChange);
 
   return () => {
     stopFallbackPoller();
@@ -932,9 +965,7 @@ export async function fetchGuestRestaurantData(
       serviceChargeEnabled: Boolean(s.service_charge_enabled),
     },
     tables: normalizeTables(rawPrinterObj._tables),
-    menu: (menuRes.data || [])
-      .map((r) => fromMenuRow(r as Record<string, unknown>))
-      .filter((item) => item.guestAvailable !== false),
+    menu: (menuRes.data || []).map((r) => fromMenuRow(r as Record<string, unknown>)),
     guestOrders: (ordersRes.data || []).map((r) => fromOrderRow(r as Record<string, unknown>)),
     kots: (kotsRes.data || []).map((r) => fromKotRow(r as Record<string, unknown>)),
   };
@@ -982,7 +1013,7 @@ export function subscribeToGuestOrderUpdates(
     .on('postgres_changes', { event: '*', schema: 'public', table: 'kots', filter }, trigger)
     .subscribe();
 
-  const stopFallbackPoller = createVisibilityAwarePoller(30_000, onRemoteChange);
+  const stopFallbackPoller = createVisibilityAwarePoller(15_000, onRemoteChange);
 
   return () => {
     stopFallbackPoller();
@@ -1014,5 +1045,70 @@ export async function deleteOrderFromSupabase(
     .eq('id', orderId);
   if (orderErr) {
     throw new Error(orderErr.message);
+  }
+}
+
+export type SyncOperation =
+  | { type: 'settings'; state: PersistedDemoState }
+  | { type: 'settings_and_orders'; state: PersistedDemoState; orders: OrderRecord[] }
+  | { type: 'menu_upsert'; item: MenuItem; sortOrder: number }
+  | { type: 'menu_delete'; menuItemId: string }
+  | { type: 'menu_replace'; menu: MenuItem[] }
+  | { type: 'order_and_kots'; state: PersistedDemoState; order: OrderRecord; kots: LocalKotTicket[] }
+  | { type: 'orders_batch'; orders: OrderRecord[] }
+  | { type: 'order_delete'; orderId: string }
+  | { type: 'kot_upsert'; kot: LocalKotTicket }
+  | { type: 'stock_var_upsert'; variable: StockVariable }
+  | { type: 'stock_spend_upsert'; variable: StockVariable; entry: StockSpendEntry }
+  | { type: 'stock_spend_delete'; variable: StockVariable; entryId: string }
+  | { type: 'stock_var_delete'; variableId: string };
+
+export async function executeSyncOperation(
+  scope: TenantScope,
+  op: SyncOperation
+): Promise<void> {
+  switch (op.type) {
+    case 'settings':
+      await syncSettingsToSupabase(scope, op.state);
+      return;
+    case 'settings_and_orders':
+      await syncSettingsToSupabase(scope, op.state);
+      if (op.orders.length > 0) {
+        await syncOrdersBatchToSupabase(scope, op.orders);
+      }
+      return;
+    case 'menu_upsert':
+      await syncMenuItemUpsertToSupabase(scope, op.item, op.sortOrder);
+      return;
+    case 'menu_delete':
+      await syncMenuItemDeleteToSupabase(scope, op.menuItemId);
+      return;
+    case 'menu_replace':
+      await syncMenuReplaceToSupabase(scope, op.menu);
+      return;
+    case 'order_and_kots':
+      await syncOrderAndKotsToSupabase(scope, op.state, op.order, op.kots);
+      return;
+    case 'orders_batch':
+      await syncOrdersBatchToSupabase(scope, op.orders);
+      return;
+    case 'order_delete':
+      await deleteOrderFromSupabase(scope, op.orderId);
+      return;
+    case 'kot_upsert':
+      await syncKotToSupabase(scope, op.kot);
+      return;
+    case 'stock_var_upsert':
+      await syncStockVariableUpsertToSupabase(scope, op.variable);
+      return;
+    case 'stock_spend_upsert':
+      await syncStockSpendEntryUpsertToSupabase(scope, op.variable, op.entry);
+      return;
+    case 'stock_spend_delete':
+      await syncStockSpendEntryDeleteToSupabase(scope, op.variable, op.entryId);
+      return;
+    case 'stock_var_delete':
+      await syncStockVariableDeleteToSupabase(scope, op.variableId);
+      return;
   }
 }

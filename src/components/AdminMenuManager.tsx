@@ -654,46 +654,48 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({ onNotify }) 
           {filteredMenu.map((item) => (
             <div
               key={item.id}
-              className="flex items-center justify-between gap-3 bg-white px-3.5 py-2.5 transition hover:bg-stone-50/80"
+              className="flex flex-col gap-2.5 bg-white px-3.5 py-3 transition hover:bg-stone-50/80 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:py-2.5"
             >
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
+              <div className="flex min-w-0 flex-1 items-start gap-2">
+                <span
+                  className={`mt-1 inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-xs border ${
+                    item.isVeg ? 'border-emerald-600' : 'border-red-600'
+                  }`}
+                >
                   <span
-                    className={`inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-xs border ${
-                      item.isVeg ? 'border-emerald-600' : 'border-red-600'
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      item.isVeg ? 'bg-emerald-600' : 'bg-red-600'
                     }`}
-                  >
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        item.isVeg ? 'bg-emerald-600' : 'bg-red-600'
-                      }`}
-                    />
-                  </span>
-                  <span className="truncate text-sm font-bold text-zinc-900">
-                    {item.name}
-                  </span>
-                  <span className="rounded bg-stone-100 px-1.5 py-0.5 text-[10px] font-bold text-stone-600 capitalize">
-                    {item.station}
-                  </span>
-                  {item.modifiers && item.modifiers.length > 0 && (
-                    <span className="rounded bg-orange-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#C2410C]">
-                      {item.modifiers.length} add-on{item.modifiers.length > 1 ? 's' : ''}
+                  />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                    <span className="text-sm font-bold leading-snug text-zinc-900 sm:truncate">
+                      {item.name}
                     </span>
-                  )}
-                  {item.guestAvailable === false && (
-                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
-                      Hidden from Guest QR
+                    <span className="rounded bg-stone-100 px-1.5 py-0.5 text-[10px] font-bold text-stone-600 capitalize">
+                      {item.station}
                     </span>
+                    {item.modifiers && item.modifiers.length > 0 && (
+                      <span className="rounded bg-orange-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#C2410C]">
+                        {item.modifiers.length} add-on{item.modifiers.length > 1 ? 's' : ''}
+                      </span>
+                    )}
+                    {item.guestAvailable === false && (
+                      <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                        Hidden from Guest QR
+                      </span>
+                    )}
+                  </div>
+                  {item.description && (
+                    <p className="mt-0.5 line-clamp-2 text-xs text-stone-500 sm:truncate">
+                      {item.description}
+                    </p>
                   )}
                 </div>
-                {item.description && (
-                  <p className="mt-0.5 truncate text-xs text-stone-500">
-                    {item.description}
-                  </p>
-                )}
               </div>
 
-              <div className="flex shrink-0 items-center gap-2.5">
+              <div className="flex items-center justify-between gap-2 sm:shrink-0 sm:justify-end sm:gap-2.5">
                 <label
                   className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-bold transition select-none ${
                     item.guestAvailable === false
@@ -719,28 +721,30 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({ onNotify }) 
                   <span>{item.guestAvailable === false ? 'QR Unavailable' : 'Mark Unavailable'}</span>
                 </label>
 
-                <div className="text-right tabular-nums">
-                  <span className="text-sm font-extrabold text-zinc-900">
-                    {formatPaiseInr(item.pricePaise, true)}
-                  </span>
-                  {item.hasHalf && item.halfPricePaise != null && (
-                    <p className="text-[11px] font-semibold text-[#C2410C]">
-                      Half {formatPaiseInr(item.halfPricePaise, true)}
-                    </p>
-                  )}
+                <div className="flex items-center gap-2.5">
+                  <div className="text-right tabular-nums">
+                    <span className="text-sm font-extrabold text-zinc-900">
+                      {formatPaiseInr(item.pricePaise, true)}
+                    </span>
+                    {item.hasHalf && item.halfPricePaise != null && (
+                      <p className="text-[11px] font-semibold text-[#C2410C]">
+                        Half {formatPaiseInr(item.halfPricePaise, true)}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      deleteMenuItem(item.id);
+                      onNotify(`Deleted "${item.name}"`);
+                    }}
+                    title={`Delete ${item.name}`}
+                    aria-label={`Delete ${item.name}`}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-stone-200 text-stone-500 transition hover:border-red-200 hover:bg-red-50 hover:text-red-600"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    deleteMenuItem(item.id);
-                    onNotify(`Deleted "${item.name}"`);
-                  }}
-                  title={`Delete ${item.name}`}
-                  aria-label={`Delete ${item.name}`}
-                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-stone-200 text-stone-500 transition hover:border-red-200 hover:bg-red-50 hover:text-red-600"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
               </div>
             </div>
           ))}

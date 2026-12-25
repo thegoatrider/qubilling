@@ -491,6 +491,12 @@ export async function fetchSupabaseFallbackOrgs(userId: string): Promise<QubillO
   if (allOrgs.length === 0) return [];
 
   const orgIds = allOrgs.map((o) => String(o.id));
+  const ownerIds = Array.from(new Set(allOrgs.map((o) => String(o.owner_id || '')).filter(Boolean)));
+  const settingsFilter =
+    ownerIds.length > 0
+      ? `organization_id.in.(${orgIds.join(',')}),owner_id.in.(${ownerIds.join(',')})`
+      : `organization_id.in.(${orgIds.join(',')})`;
+
   const [outletRes, subRes, licRes, settingsRes] = await Promise.all([
     supabase
       .from('outlets')
@@ -507,8 +513,8 @@ export async function fetchSupabaseFallbackOrgs(userId: string): Promise<QubillO
       .in('organization_id', orgIds),
     supabase
       .from('restaurant_settings')
-      .select('organization_id, printer_settings')
-      .in('organization_id', orgIds),
+      .select('organization_id, owner_id, printer_settings')
+      .or(settingsFilter),
   ]);
 
   const outletRows = outletRes.data || [];
@@ -548,8 +554,11 @@ export async function fetchSupabaseFallbackOrgs(userId: string): Promise<QubillO
     // Fallback to synced subscription snapshot in restaurant_settings.printer_settings._org_subscription_sync
     let syncedSub: QubillSubscription | null = null;
     let syncedLic: QubillLicense | null = null;
+    const orgOwnerId = String(org.owner_id || '');
     const orgSetting = settingsRows.find((r) => {
-      if (String(r.organization_id) !== orgId) return false;
+      const matchesOrg = String(r.organization_id || '') === orgId;
+      const matchesOwner = orgOwnerId && String(r.owner_id || '') === orgOwnerId;
+      if (!matchesOrg && !matchesOwner) return false;
       const ps = r.printer_settings as Record<string, unknown> | null | undefined;
       return Boolean(ps && typeof ps === 'object' && ps._org_subscription_sync);
     });

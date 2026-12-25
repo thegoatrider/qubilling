@@ -753,6 +753,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           restaurant: subscriptionCache?.restaurant,
         };
       }
+
+      // If the organization is active and neither subscription nor license metadata is readable
+      // by the staff member (e.g. RLS on subscriptions/licenses before owner syncs snapshot),
+      // allow the staff member to operate under their organization role instead of locking them out.
+      const personalStatus = (subscriptionCache?.status || 'none').toLowerCase();
+      if (!orgSub && !orgLic && activeOrg.status === 'active' && personalStatus === 'none') {
+        return {
+          status: 'active',
+          plan_name: subscriptionCache?.plan_name || 'Organization Plan',
+          expires_at: null,
+          server_time: subscriptionCache?.server_time || new Date().toISOString(),
+          last_verified_at: subscriptionCache?.last_verified_at || new Date().toISOString(),
+          user: subscriptionCache?.user,
+          restaurant: subscriptionCache?.restaurant,
+        };
+      }
     }
 
     return subscriptionCache;
@@ -793,20 +809,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const syncKey = `${activeOrg.id}:${effectiveSubscriptionCache.status}:${effectiveSubscriptionCache.expires_at || ''}`;
     if (lastSyncedOrgSubKeyRef.current === syncKey) return;
-    lastSyncedOrgSubKeyRef.current = syncKey;
 
-    void syncOrgSubscriptionToSupabase(activeOrg.id, {
-      status: effectiveSubscriptionCache.status,
-      plan_name: effectiveSubscriptionCache.plan_name,
-      expires_at: effectiveSubscriptionCache.expires_at,
-      server_time: effectiveSubscriptionCache.server_time,
-      updated_at: new Date().toISOString(),
-      subscription: activeOrg.subscription
-        ? (activeOrg.subscription as unknown as Record<string, unknown>)
-        : null,
-      license: activeOrg.license
-        ? (activeOrg.license as unknown as Record<string, unknown>)
-        : null,
+    void syncOrgSubscriptionToSupabase(
+      activeOrg.id,
+      {
+        status: effectiveSubscriptionCache.status,
+        plan_name: effectiveSubscriptionCache.plan_name,
+        expires_at: effectiveSubscriptionCache.expires_at,
+        server_time: effectiveSubscriptionCache.server_time,
+        updated_at: new Date().toISOString(),
+        subscription: activeOrg.subscription
+          ? (activeOrg.subscription as unknown as Record<string, unknown>)
+          : null,
+        license: activeOrg.license
+          ? (activeOrg.license as unknown as Record<string, unknown>)
+          : null,
+      },
+      activeOrg.owner_id
+    ).then((ok) => {
+      if (ok) {
+        lastSyncedOrgSubKeyRef.current = syncKey;
+      }
     });
   }, [
     isDemoEngine,

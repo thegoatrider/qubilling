@@ -52,18 +52,29 @@ const orgSubscriptionSyncCache = new Map<string, OrgSubscriptionSyncPayload>();
  */
 export async function syncOrgSubscriptionToSupabase(
   organizationId: string,
-  payload: OrgSubscriptionSyncPayload
-): Promise<void> {
-  if (!supabase || !organizationId) return;
+  payload: OrgSubscriptionSyncPayload,
+  ownerId?: string
+): Promise<boolean> {
+  if (!supabase || !organizationId) return false;
   orgSubscriptionSyncCache.set(organizationId, payload);
 
   try {
-    const { data: rows, error } = await supabase
+    let { data: rows, error } = await supabase
       .from('restaurant_settings')
       .select('id, printer_settings')
       .eq('organization_id', organizationId);
 
-    if (error || !rows || rows.length === 0) return;
+    if ((!rows || rows.length === 0) && ownerId) {
+      const ownerRes = await supabase
+        .from('restaurant_settings')
+        .select('id, printer_settings')
+        .eq('owner_id', ownerId);
+      if (!ownerRes.error && ownerRes.data && ownerRes.data.length > 0) {
+        rows = ownerRes.data;
+      }
+    }
+
+    if (error || !rows || rows.length === 0) return false;
 
     await Promise.all(
       rows.map(async (row) => {
@@ -74,6 +85,7 @@ export async function syncOrgSubscriptionToSupabase(
         await supabase!
           .from('restaurant_settings')
           .update({
+            organization_id: organizationId,
             printer_settings: {
               ...current,
               _org_subscription_sync: payload,
@@ -82,8 +94,9 @@ export async function syncOrgSubscriptionToSupabase(
           .eq('id', String(row.id));
       })
     );
+    return true;
   } catch {
-    // Best-effort background sync
+    return false;
   }
 }
 
@@ -297,6 +310,7 @@ function toMenuRow(scope: TenantScope, item: MenuItem, idx: number) {
     station: item.station,
     is_veg: item.isVeg,
     popular: Boolean(item.popular),
+    guest_available: item.guestAvailable !== false,
     modifiers: serializedModifiers,
     sort_order: idx,
   };
@@ -323,8 +337,7 @@ function fromMenuRow(r: Record<string, unknown>): MenuItem {
     station: r.station as Station,
     isVeg: Boolean(r.is_veg),
     popular: Boolean(r.popular),
-    guestAvailable:
-      r.guest_available !== undefined ? Boolean(r.guest_available) : !hasMetaUnavailable,
+    guestAvailable: r.guest_available === false || hasMetaUnavailable ? false : true,
     modifiers: cleanedModifiers && cleanedModifiers.length > 0 ? cleanedModifiers : undefined,
   };
 }
@@ -967,11 +980,24 @@ async function upsertMenuRows(
     if (!error) continue;
     if (
       error.message &&
-      (error.message.includes('has_half') || error.message.includes('half_price_paise'))
+      (error.message.includes('has_half') ||
+        error.message.includes('half_price_paise') ||
+        error.message.includes('guest_available'))
     ) {
-      const legacyRows = chunk.map(
-        ({ has_half: _hasHalf, half_price_paise: _halfPrice, ...rest }) => rest
-      );
+      const stripHalf =
+        error.message.includes('has_half') || error.message.includes('half_price_paise');
+      const stripGuest = error.message.includes('guest_available');
+      const legacyRows = chunk.map((row) => {
+        const copy: Record<string, unknown> = { ...row };
+        if (stripHalf) {
+          delete copy.has_half;
+          delete copy.half_price_paise;
+        }
+        if (stripGuest) {
+          delete copy.guest_available;
+        }
+        return copy;
+      });
       const retry = await supabase.from('menu_items').upsert(legacyRows);
       if (retry.error) throw new Error(retry.error.message);
       continue;
@@ -1203,7 +1229,7 @@ export function subscribeToSupabaseChanges(
   if (!supabase || !scope.ownerId) return () => {};
 
   if (isSupabaseProxied) {
-    return createVisibilityAwarePoller(4000, onRemoteChange);
+    return createVisibilityAwarePoller(3000, onRemoteChange);
   }
 
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1330,7 +1356,9 @@ export async function fetchGuestRestaurantData(
       serviceChargeEnabled: Boolean(s.service_charge_enabled),
     },
     tables: normalizeTables(rawPrinterObj._tables),
-    menu: (menuRes.data || []).map((r) => fromMenuRow(r as Record<string, unknown>)),
+    menu: (menuRes.data || [])
+      .map((r) => fromMenuRow(r as Record<string, unknown>))
+      .filter((item) => item.guestAvailable !== false),
     guestOrders: (ordersRes.data || []).map((r) => fromOrderRow(r as Record<string, unknown>)),
     kots: (kotsRes.data || []).map((r) => fromKotRow(r as Record<string, unknown>)),
   };

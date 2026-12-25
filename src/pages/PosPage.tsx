@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Banknote,
@@ -219,6 +219,8 @@ const SplitPaymentEditor: React.FC<{
 export const PosPage: React.FC = () => {
   const { canBill, rolePermissions } = useAuth();
   const {
+    ownerId,
+    outletId,
     state,
     hardwarePrinter,
     printJobsSilently,
@@ -226,6 +228,7 @@ export const PosPage: React.FC = () => {
     completePosOrder,
     voidOpenBill,
     markGuestOrderPaid,
+    ensureGuestOrderKots,
     cancelPendingOrder,
     incrementKotReprint,
   } = usePosStore();
@@ -419,6 +422,76 @@ export const PosPage: React.FC = () => {
     () => state.orders.filter((o) => o.baseStatus === 'payment_pending'),
     [state.orders]
   );
+
+  // Auto-generate and direct-print KOTs when a guest places an order from a table or takeaway QR
+  const autoPrintedGuestOrdersRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (pendingGuestOrders.length === 0) return;
+    const storageKey = `qubilling_autoprinted_guest_kots_v1_${outletId || ownerId}`;
+    let persistedIds: string[] = [];
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) persistedIds = parsed.map(String);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    const seen = new Set<string>([
+      ...persistedIds,
+      ...Array.from(autoPrintedGuestOrdersRef.current),
+    ]);
+
+    const newGuestOrders = pendingGuestOrders.filter(
+      (o) =>
+        o.source === 'guest' &&
+        !seen.has(o.id) &&
+        !state.kots.some((k) => k.orderId === o.id)
+    );
+    if (newGuestOrders.length === 0) return;
+
+    const allKots: LocalKotTicket[] = [];
+    for (const order of newGuestOrders) {
+      autoPrintedGuestOrdersRef.current.add(order.id);
+      seen.add(order.id);
+      const kots = ensureGuestOrderKots(order.id);
+      allKots.push(...kots);
+    }
+
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(Array.from(seen).slice(-200)));
+    } catch {
+      // Ignore storage errors
+    }
+
+    if (allKots.length > 0) {
+      if (state.printer.kotBuzzer) {
+        playKotPrintSound();
+      }
+      const jobs = allKots.map((k) => buildKotPrintJob(state.restaurant, k));
+      void printJobsSilently(jobs).then((res) => {
+        const label = allKots[0]?.tableLabel || 'Guest Order';
+        const previewPayload = { kots: allKots, initialTab: allKots[0]?.id };
+        setSilentPrintBanner({
+          message: res.printed
+            ? `Auto-printed ${allKots.length} KOT${allKots.length > 1 ? 's' : ''} for ${label}`
+            : `New order from ${label} — ${allKots.length} KOT${allKots.length > 1 ? 's' : ''} ready`,
+          previewPayload,
+        });
+        setTimeout(() => setSilentPrintBanner(null), 4500);
+      });
+    }
+  }, [
+    pendingGuestOrders,
+    state.kots,
+    state.printer.kotBuzzer,
+    state.restaurant,
+    outletId,
+    ownerId,
+    ensureGuestOrderKots,
+    printJobsSilently,
+  ]);
 
   const activeKitchenTables = useMemo(() => {
     const set = new Set<string>();

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Banknote,
   BarChart3,
@@ -40,12 +40,71 @@ const PERIOD_TABS: Array<{ id: ReportPeriod; label: string }> = [
   { id: 'annually', label: 'Annually' },
 ];
 
+const HOLD_DELETE_DURATION_MS = 1200;
+
+const HoldToDeleteButton: React.FC<{
+  label: string;
+  onConfirmDelete: () => void;
+}> = ({ label, onConfirmDelete }) => {
+  const [progress, setProgress] = useState(0);
+  const timerRef = useRef<number | null>(null);
+  const startRef = useRef<number>(0);
+
+  const cancelHold = () => {
+    if (timerRef.current !== null) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    setProgress(0);
+  };
+
+  useEffect(() => cancelHold, []);
+
+  const startHold = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    cancelHold();
+    startRef.current = Date.now();
+    timerRef.current = window.setInterval(() => {
+      const elapsed = Date.now() - startRef.current;
+      const pct = Math.min(100, (elapsed / HOLD_DELETE_DURATION_MS) * 100);
+      setProgress(pct);
+      if (elapsed >= HOLD_DELETE_DURATION_MS) {
+        cancelHold();
+        onConfirmDelete();
+      }
+    }, 30);
+  };
+
+  return (
+    <button
+      type="button"
+      onPointerDown={startHold}
+      onPointerUp={cancelHold}
+      onPointerLeave={cancelHold}
+      onPointerCancel={cancelHold}
+      onContextMenu={(e) => e.preventDefault()}
+      title="Press and hold to delete bill"
+      aria-label={label}
+      className="relative inline-flex touch-none select-none items-center gap-1 overflow-hidden rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-red-600 transition hover:bg-red-50"
+    >
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-y-0 left-0 bg-red-600/20 transition-[width] duration-75"
+        style={{ width: `${progress}%` }}
+      />
+      <Trash2 className="relative z-10 h-3.5 w-3.5" />
+      <span className="relative z-10">
+        {progress > 0 ? 'Hold...' : 'Hold to Delete'}
+      </span>
+    </button>
+  );
+};
+
 export const ReportsPage: React.FC = () => {
   const { rolePermissions } = useAuth();
   const { state, incrementKotReprint, deletePaidOrder } = usePosStore();
   const [selectedOrder, setSelectedOrder] = useState<OrderRecord | null>(null);
   const [viewingOrder, setViewingOrder] = useState<OrderRecord | null>(null);
-  const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(null);
 
   // Active report period + offset (0 = current, -1 = previous, etc.)
   const [period, setPeriod] = useState<ReportPeriod>('weekly');
@@ -912,30 +971,10 @@ export const ReportsPage: React.FC = () => {
                               <UtensilsCrossed className="h-3.5 w-3.5" />
                               Reprint
                             </button>
-                            {confirmDeleteOrderId === order.id ? (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  deletePaidOrder(order.id);
-                                  setConfirmDeleteOrderId(null);
-                                }}
-                                onBlur={() => setConfirmDeleteOrderId(null)}
-                                className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1.5 text-xs font-bold text-white transition hover:bg-red-700"
-                              >
-                                Confirm?
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteOrderId(order.id)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2 py-1.5 text-xs font-semibold text-red-600 transition hover:bg-red-50"
-                                title="Delete bill"
-                                aria-label={`Delete ${order.invoiceNumber || order.orderNumber}`}
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                                Delete
-                              </button>
-                            )}
+                            <HoldToDeleteButton
+                              label={`Hold to delete ${order.invoiceNumber || order.orderNumber}`}
+                              onConfirmDelete={() => deletePaidOrder(order.id)}
+                            />
                           </>
                         )}
                       </div>

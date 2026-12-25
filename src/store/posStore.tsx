@@ -417,6 +417,7 @@ export interface PosStoreContextValue {
     discount?: DiscountInput;
     tipPaise?: number;
   }) => { order: OrderRecord; kots: LocalKotTicket[] } | null;
+  ensureGuestOrderKots: (orderId: string) => LocalKotTicket[];
   cancelPendingOrder: (orderId: string) => void;
   advanceKotStatus: (kotId: string, nextStatus: KotStatus) => void;
   incrementKotReprint: (kotId: string) => void;
@@ -583,7 +584,26 @@ export const PosStoreProvider: React.FC<{
             setCloudStatus('offline');
             return false;
           }
-          await executeSyncOperation(scope, queue[0]);
+          try {
+            await executeSyncOperation(scope, queue[0]);
+          } catch (opErr: unknown) {
+            const opMsg = opErr instanceof Error ? opErr.message : String(opErr || '');
+            const lower = opMsg.toLowerCase();
+            const isTransientNetwork =
+              (typeof navigator !== 'undefined' && !navigator.onLine) ||
+              lower.includes('failed to fetch') ||
+              lower.includes('networkerror') ||
+              lower.includes('load failed') ||
+              lower.includes('timeout') ||
+              lower.includes('502') ||
+              lower.includes('503') ||
+              lower.includes('504');
+            if (isTransientNetwork) {
+              throw opErr;
+            }
+            // Drop permanently failing op so it doesn't poison all subsequent online syncs
+            console.warn('[SyncQueue] Dropping failed sync op:', queue[0]?.type, opMsg);
+          }
           queue = loadSyncQueue(workspaceKey);
           queue.shift();
           saveSyncQueue(workspaceKey, queue);
@@ -1838,6 +1858,7 @@ export const PosStoreProvider: React.FC<{
           paidAt: now.toISOString(),
         };
 
+        const existingKots = prev.kots.filter((k) => k.orderId === existing.id);
         const kotSeq = {
           food: Math.max(prev.kotSeq.food || 0, activeSeq),
           beverage: Math.max(prev.kotSeq.beverage || 0, activeSeq),
@@ -1845,19 +1866,24 @@ export const PosStoreProvider: React.FC<{
         };
         const allocate = (_st: Station) => activeSeq;
 
-        const newKots = decomposeOrderIntoStationKots(
-          {
-            orderId: paidOrder.id,
-            orderNumber: paidOrder.orderNumber,
-            invoiceNumber,
-            tableLabel: paidOrder.tableLabel,
-            items: lineInputs,
-            specialInstructions: paidOrder.specialInstructions,
-            createdAt: now.toISOString(),
-          },
-          allocate,
-          now
-        );
+        const newKots =
+          existingKots.length > 0
+            ? []
+            : decomposeOrderIntoStationKots(
+                {
+                  orderId: paidOrder.id,
+                  orderNumber: paidOrder.orderNumber,
+                  invoiceNumber,
+                  tableLabel: paidOrder.source === 'guest' && !paidOrder.tableLabel.includes('(QR)')
+                    ? `${paidOrder.tableLabel} (QR)`
+                    : paidOrder.tableLabel,
+                  items: lineInputs,
+                  specialInstructions: paidOrder.specialInstructions,
+                  createdAt: now.toISOString(),
+                },
+                allocate,
+                now
+              );
 
         const next: PersistedDemoState = {
           ...prev,
@@ -1880,6 +1906,85 @@ export const PosStoreProvider: React.FC<{
         });
       }
       return outcome ? { order: outcome.order, kots: outcome.kots } : null;
+    },
+    [commit, runCloudWrite]
+  );
+
+  const ensureGuestOrderKots = useCallback(
+    (orderId: string): LocalKotTicket[] => {
+      const outcome = commit((rawPrev) => {
+        const now = new Date();
+        const prev = normalizeDailyCounters(rawPrev, now);
+        const existing = prev.orders.find((o) => o.id === orderId);
+        if (!existing || existing.baseStatus === 'cancelled') {
+          return { next: prev, result: null };
+        }
+        if (prev.kots.some((k) => k.orderId === existing.id)) {
+          return { next: prev, result: null };
+        }
+
+        const existingSeq =
+          getLocalDateStamp(new Date(existing.createdAt)) === getLocalDateStamp(now)
+            ? parseDailyOrderSeq(existing.orderNumber)
+            : null;
+        const activeSeq = existingSeq ?? prev.orderSeq + 1;
+        const kotSeq = {
+          food: Math.max(prev.kotSeq.food || 0, activeSeq),
+          beverage: Math.max(prev.kotSeq.beverage || 0, activeSeq),
+          dessert: Math.max(prev.kotSeq.dessert || 0, activeSeq),
+        };
+        const allocate = (_st: Station) => activeSeq;
+        const kotLabel = existing.tableLabel.includes('(QR)')
+          ? existing.tableLabel
+          : `${existing.tableLabel} (QR)`;
+
+        const lineInputs: LineItemInput[] = existing.items.map((i) => ({
+          menuItemId: i.menuItemId,
+          name: i.name,
+          portion: i.portion,
+          quantity: i.quantity,
+          unitPricePaise: i.unitPricePaise,
+          station: i.station,
+          specialInstructions: i.specialInstructions,
+          modifiers: i.modifiers,
+        }));
+
+        const newKots = decomposeOrderIntoStationKots(
+          {
+            orderId: existing.id,
+            orderNumber: existing.orderNumber,
+            invoiceNumber: existing.invoiceNumber,
+            tableLabel: kotLabel,
+            items: lineInputs,
+            specialInstructions: existing.specialInstructions,
+            createdAt: existing.createdAt || now.toISOString(),
+          },
+          allocate,
+          now
+        );
+
+        if (newKots.length === 0) {
+          return { next: prev, result: null };
+        }
+
+        const next: PersistedDemoState = {
+          ...prev,
+          dateStamp: getLocalDateStamp(now),
+          orderSeq: Math.max(prev.orderSeq, activeSeq),
+          kotSeq,
+          kots: [...prev.kots, ...newKots],
+        };
+        return { next, result: { nextState: next, kots: newKots } };
+      });
+
+      if (outcome) {
+        runCloudWrite({ type: 'settings', state: outcome.nextState });
+        for (const k of outcome.kots) {
+          runCloudWrite({ type: 'kot_upsert', kot: k });
+        }
+        return outcome.kots;
+      }
+      return [];
     },
     [commit, runCloudWrite]
   );
@@ -2062,6 +2167,7 @@ export const PosStoreProvider: React.FC<{
         deletePaidOrder,
         createGuestOrder,
         markGuestOrderPaid,
+        ensureGuestOrderKots,
         cancelPendingOrder,
         advanceKotStatus,
         incrementKotReprint,

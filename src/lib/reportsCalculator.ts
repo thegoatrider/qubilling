@@ -4,7 +4,7 @@ import type { Station } from './pricing-tax-engine';
 export type ReportPeriod = 'today' | 'weekly' | 'monthly' | 'quarterly' | 'annually';
 
 export interface PeriodBounds {
-  period: ReportPeriod;
+  period: ReportPeriod | 'custom';
   offset: number;
   start: Date;
   end: Date;
@@ -248,6 +248,32 @@ function createEmptyBuckets(bounds: PeriodBounds): ReportBucket[] {
     return [0, 1, 2].map((i) => mk(`m-${i}`, FULL_MONTHS[startMonth + i]));
   }
 
+  if (bounds.period === 'custom') {
+    const startDay = new Date(bounds.start.getFullYear(), bounds.start.getMonth(), bounds.start.getDate());
+    const endDay = new Date(bounds.end.getFullYear(), bounds.end.getMonth(), bounds.end.getDate());
+    const totalDays = Math.max(1, Math.round((endDay.getTime() - startDay.getTime()) / 86400000) + 1);
+    if (totalDays > 62) {
+      const list: ReportBucket[] = [];
+      const cursor = new Date(startDay.getFullYear(), startDay.getMonth(), 1);
+      while (cursor.getTime() <= endDay.getTime()) {
+        list.push(
+          mk(
+            `cm-${cursor.getFullYear()}-${cursor.getMonth()}`,
+            `${SHORT_MONTHS[cursor.getMonth()]} ${cursor.getFullYear()}`
+          )
+        );
+        cursor.setMonth(cursor.getMonth() + 1);
+      }
+      return list;
+    }
+    const list: ReportBucket[] = [];
+    for (let i = 0; i < totalDays; i++) {
+      const d = new Date(startDay.getFullYear(), startDay.getMonth(), startDay.getDate() + i);
+      list.push(mk(`cd-${i}`, formatShortDate(d)));
+    }
+    return list;
+  }
+
   // annually: 12 months
   return SHORT_MONTHS.map((m, idx) => mk(`m-${idx}`, m));
 }
@@ -269,6 +295,19 @@ function getBucketIndex(date: Date, bounds: PeriodBounds): number {
   if (bounds.period === 'quarterly') {
     return Math.max(0, Math.min(2, date.getMonth() - bounds.start.getMonth()));
   }
+  if (bounds.period === 'custom') {
+    const startDay = new Date(bounds.start.getFullYear(), bounds.start.getMonth(), bounds.start.getDate());
+    const endDay = new Date(bounds.end.getFullYear(), bounds.end.getMonth(), bounds.end.getDate());
+    const totalDays = Math.max(1, Math.round((endDay.getTime() - startDay.getTime()) / 86400000) + 1);
+    if (totalDays > 62) {
+      return (
+        (date.getFullYear() - startDay.getFullYear()) * 12 +
+        (date.getMonth() - startDay.getMonth())
+      );
+    }
+    const targetDay = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+    return Math.max(0, Math.round((targetDay.getTime() - startDay.getTime()) / 86400000));
+  }
   return date.getMonth();
 }
 
@@ -280,6 +319,49 @@ export function computePeriodReport(
   referenceDate = new Date()
 ): PeriodReportMetrics {
   const bounds = getPeriodBounds(period, offset, referenceDate);
+  return computeReportForBounds(allOrders, stockVariables, bounds);
+}
+
+function parseLocalYyyyMmDd(value: string, fallback: Date): Date {
+  const m = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return fallback;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return Number.isNaN(d.getTime()) ? fallback : d;
+}
+
+export function computeCustomRangeReport(
+  allOrders: OrderRecord[],
+  stockVariables: StockVariable[],
+  fromDateStr: string,
+  toDateStr: string
+): PeriodReportMetrics {
+  const today = new Date();
+  let startDay = parseLocalYyyyMmDd(fromDateStr, today);
+  let endDay = parseLocalYyyyMmDd(toDateStr, today);
+  if (startDay.getTime() > endDay.getTime()) {
+    [startDay, endDay] = [endDay, startDay];
+  }
+  const start = new Date(startDay.getFullYear(), startDay.getMonth(), startDay.getDate(), 0, 0, 0, 0);
+  const end = new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate(), 23, 59, 59, 999);
+  const label =
+    start.toDateString() === end.toDateString()
+      ? formatShortDate(start)
+      : `${formatShortDate(start)} – ${formatShortDate(end)}`;
+  return computeReportForBounds(allOrders, stockVariables, {
+    period: 'custom',
+    offset: 0,
+    start,
+    end,
+    label,
+    sublabel: `${fromDateStr} to ${toDateStr}`,
+  });
+}
+
+function computeReportForBounds(
+  allOrders: OrderRecord[],
+  stockVariables: StockVariable[],
+  bounds: PeriodBounds
+): PeriodReportMetrics {
   const startMs = bounds.start.getTime();
   const endMs = bounds.end.getTime();
 
@@ -424,7 +506,7 @@ export function computePeriodReport(
   }
 
   let quarterlyRollup: ReportBucket[] | undefined;
-  if (period === 'annually') {
+  if (bounds.period === 'annually') {
     quarterlyRollup = [0, 1, 2, 3].map((q) => {
       const slice = buckets.slice(q * 3, q * 3 + 3);
       const gross = slice.reduce((s, b) => s + b.grossRevenuePaise, 0);

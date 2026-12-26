@@ -29,6 +29,7 @@ import { ThermalPrintModal } from '../components/ThermalPrintModal';
 import {
   buildReportCsv,
   calculateRevenueProjections,
+  computeCustomRangeReport,
   computePeriodReport,
   type ReportPeriod,
 } from '../lib/reportsCalculator';
@@ -110,6 +111,16 @@ export const ReportsPage: React.FC = () => {
   // Active report period + offset (0 = current, -1 = previous, etc.)
   const [period, setPeriod] = useState<ReportPeriod>('weekly');
   const [offset, setOffset] = useState<number>(0);
+
+  const todayIso = useMemo(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+      d.getDate()
+    ).padStart(2, '0')}`;
+  }, []);
+  const [customExportOpen, setCustomExportOpen] = useState(false);
+  const [customFromDate, setCustomFromDate] = useState<string>(todayIso);
+  const [customToDate, setCustomToDate] = useState<string>(todayIso);
 
   // Live overview summaries for all 5 core periods (today/week/month/quarter/year)
   const referenceDate = useMemo(
@@ -214,16 +225,30 @@ export const ReportsPage: React.FC = () => {
     return maxVal;
   }, [report.buckets]);
 
-  const exportPeriodCsv = async (targetReport = report) => {
-    const csv = buildReportCsv(state.restaurant.name, targetReport);
-    const slug = `${targetReport.bounds.period}-${targetReport.bounds.label}`
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-');
-    await downloadCsvFile(`report-${slug}.csv`, csv);
-  };
+  const customReportPreview = useMemo(() => {
+    if (!customExportOpen) return null;
+    return computeCustomRangeReport(
+      state.orders,
+      state.stockVariables,
+      customFromDate,
+      customToDate
+    );
+  }, [customExportOpen, state.orders, state.stockVariables, customFromDate, customToDate]);
 
-  const handleExportCsv = () => {
-    void exportPeriodCsv(report);
+  const handleCustomExportCsv = async () => {
+    const targetReport = computeCustomRangeReport(
+      state.orders,
+      state.stockVariables,
+      customFromDate,
+      customToDate
+    );
+    const csv = buildReportCsv(state.restaurant.name, targetReport);
+    const [a, b] =
+      customFromDate <= customToDate
+        ? [customFromDate, customToDate]
+        : [customToDate, customFromDate];
+    await downloadCsvFile(`report-${a}-to-${b}.csv`, csv);
+    setCustomExportOpen(false);
   };
 
   const selectedOrderKots = selectedOrder
@@ -270,38 +295,106 @@ export const ReportsPage: React.FC = () => {
               {pendingOrdersCount} Pending Guest
             </span>
           )}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-[#C2410C]/30 bg-orange-50/60 px-3 py-1.5 text-xs font-bold text-[#C2410C] shadow-2xs transition hover:bg-[#C2410C] hover:text-white"
-              title="Download CSV for current selected period (revenue + bills)"
-            >
-              <Download className="h-3.5 w-3.5" />
-              Export CSV
-            </button>
-            {(
-              [
-                { id: 'today', label: 'Daily CSV', data: overview.today },
-                { id: 'weekly', label: 'Weekly CSV', data: overview.weekly },
-                { id: 'monthly', label: 'Monthly CSV', data: overview.monthly },
-                { id: 'quarterly', label: 'Quarterly CSV', data: overview.quarterly },
-              ] as const
-            ).map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => void exportPeriodCsv(item.data)}
-                className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-stone-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-zinc-700 shadow-2xs transition hover:border-[#C2410C] hover:text-[#C2410C]"
-                title={`Download ${item.label} (revenue & bills)`}
-              >
-                <Download className="h-3 w-3" />
-                {item.label}
-              </button>
-            ))}
-          </div>
+          <button
+            type="button"
+            onClick={() => setCustomExportOpen(true)}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-[#C2410C]/30 bg-orange-50/60 px-3.5 py-1.5 text-xs font-bold text-[#C2410C] shadow-2xs transition hover:bg-[#C2410C] hover:text-white"
+            title="Select any custom timeframe and download CSV report"
+          >
+            <Calendar className="h-3.5 w-3.5" />
+            Custom
+          </button>
         </div>
       </div>
+
+      {customExportOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Download Custom Report"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setCustomExportOpen(false);
+          }}
+        >
+          <div className="w-full max-w-md rounded-2xl border border-stone-200 bg-white p-5 shadow-2xl">
+            <div className="flex items-start justify-between border-b border-stone-200 pb-3">
+              <div>
+                <h3 className="text-base font-extrabold text-zinc-900">
+                  Custom Report Download
+                </h3>
+                <p className="mt-0.5 text-xs text-stone-500">
+                  Select any date range to download revenue, spend, tax &amp; bill details.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCustomExportOpen(false)}
+                className="rounded-lg p-1.5 text-stone-500 hover:bg-stone-100 hover:text-zinc-900"
+                aria-label="Close custom report dialog"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="block text-xs font-semibold text-zinc-700">
+                From Date
+                <input
+                  type="date"
+                  value={customFromDate}
+                  max={todayIso}
+                  onChange={(e) => setCustomFromDate(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-stone-200 bg-stone-50/50 px-3 py-2 text-xs font-semibold text-zinc-900 focus:border-[#C2410C] focus:bg-white focus:outline-none"
+                />
+              </label>
+              <label className="block text-xs font-semibold text-zinc-700">
+                To Date
+                <input
+                  type="date"
+                  value={customToDate}
+                  max={todayIso}
+                  onChange={(e) => setCustomToDate(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-stone-200 bg-stone-50/50 px-3 py-2 text-xs font-semibold text-zinc-900 focus:border-[#C2410C] focus:bg-white focus:outline-none"
+                />
+              </label>
+            </div>
+
+            {customReportPreview && (
+              <div className="mt-4 rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-xs text-zinc-700">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-stone-600">
+                    {customReportPreview.bounds.label}
+                  </span>
+                  <span className="font-bold text-zinc-900 tabular-nums">
+                    {customReportPreview.billCount}{' '}
+                    {customReportPreview.billCount === 1 ? 'bill' : 'bills'} ·{' '}
+                    {formatPaiseInr(customReportPreview.grossRevenuePaise)}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCustomExportOpen(false)}
+                className="rounded-xl border border-stone-200 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-700 hover:bg-stone-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCustomExportCsv()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#C2410C] px-4 py-2 text-xs font-bold text-white shadow-2xs transition hover:bg-[#9A3412]"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Download CSV
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 5-Period Revenue Overview Strip (Today / Weekly / Monthly / Quarterly / Annually) */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">

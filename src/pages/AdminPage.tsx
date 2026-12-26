@@ -93,8 +93,8 @@ export const AdminPage: React.FC = () => {
     setBillAssetError(null);
     try {
       const processed = await processBillImageUpload(file, {
-        maxWidth: 180,
-        maxHeight: 72,
+        maxWidth: 128,
+        maxHeight: 52,
         label: 'Bill Logo',
       });
       updatePrinterSettings({
@@ -114,8 +114,8 @@ export const AdminPage: React.FC = () => {
     setBillAssetError(null);
     try {
       const processed = await processBillImageUpload(file, {
-        maxWidth: 160,
-        maxHeight: 160,
+        maxWidth: 112,
+        maxHeight: 112,
         label: 'Payment QR',
       });
       updatePrinterSettings({
@@ -449,7 +449,7 @@ export const AdminPage: React.FC = () => {
                   )}
                 </div>
                 <p className="mt-0.5 text-[10px] text-stone-500">
-                  Fitted to max 180×72 px · Printed at top of bill
+                  Compressed to max 128×52 px (&lt;15 KB) · Top of bill
                 </p>
                 {state.printer.billLogoDataUrl && (
                   <div className="mt-2 flex h-16 items-center justify-center rounded-lg border border-stone-200 bg-white p-1.5">
@@ -496,7 +496,7 @@ export const AdminPage: React.FC = () => {
                   )}
                 </div>
                 <p className="mt-0.5 text-[10px] text-stone-500">
-                  Fitted to max 160×160 px · Printed at bottom of bill
+                  Compressed to max 112×112 px (&lt;15 KB) · Bottom of bill
                 </p>
                 {state.printer.paymentQrDataUrl && (
                   <div className="mt-2 flex h-16 items-center justify-center rounded-lg border border-stone-200 bg-white p-1.5">

@@ -17,6 +17,7 @@ export interface ProcessedBillImage {
 }
 
 const MAX_RAW_FILE_BYTES = 2 * 1024 * 1024; // 2 MB upload limit
+const MAX_STORED_DATA_URL_LEN = 15_000; // ~11 KB binary cap to protect localStorage & DB
 const ALLOWED_MIME_TYPES = new Set([
   'image/png',
   'image/jpeg',
@@ -24,6 +25,28 @@ const ALLOWED_MIME_TYPES = new Set([
   'image/webp',
   'image/svg+xml',
 ]);
+
+function encodeCompactDataUrl(canvas: HTMLCanvasElement): string {
+  const formats: Array<[string, number]> = [
+    ['image/webp', 0.6],
+    ['image/webp', 0.4],
+    ['image/webp', 0.25],
+    ['image/jpeg', 0.6],
+    ['image/jpeg', 0.4],
+    ['image/jpeg', 0.25],
+  ];
+  let best = canvas.toDataURL('image/png');
+  for (const [mime, quality] of formats) {
+    const candidate = canvas.toDataURL(mime, quality);
+    if (candidate.startsWith(`data:${mime}`) && candidate.length < best.length) {
+      best = candidate;
+    }
+    if (best.length <= MAX_STORED_DATA_URL_LEN) {
+      return best;
+    }
+  }
+  return best;
+}
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
@@ -98,9 +121,11 @@ export async function processBillImageUpload(
   ctx.fillRect(0, 0, targetW, targetH);
   ctx.drawImage(img, 0, 0, targetW, targetH);
 
-  const dataUrl = canvas.toDataURL('image/png');
-  if (dataUrl.length > 120_000) {
-    throw new Error(`${options.label} is too complex/large after compression. Please use a simpler image.`);
+  const dataUrl = encodeCompactDataUrl(canvas);
+  if (dataUrl.length > MAX_STORED_DATA_URL_LEN) {
+    throw new Error(
+      `${options.label} is still too large (${Math.round(dataUrl.length / 1024)} KB). Please use a simpler/smaller image.`
+    );
   }
 
   // Convert RGBA pixels to 1-bit monochrome ESC/POS raster (MSB first per byte)

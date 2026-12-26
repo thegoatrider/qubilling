@@ -2,21 +2,33 @@ import React, { useEffect, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import {
   AlertTriangle,
+  Banknote,
   Building2,
   Check,
   CreditCard,
+  ImagePlus,
   MessageCircle,
   Percent,
   Printer,
+  QrCode,
   RefreshCw,
   RotateCcw,
   Settings,
+  Smartphone,
   Sparkles,
+  Split,
+  Trash2,
 } from 'lucide-react';
+import {
+  ALL_BASE_PAYMENT_MODES,
+  normalizeAcceptedPaymentModes,
+  type PaymentMode,
+} from '../data/seed';
 import { useAuth } from '../store/authStore';
 import { usePosStore } from '../store/posStore';
 import { calculateOrderBill, formatPaiseInr } from '../lib/pricing-tax-engine';
 import { PrinterManagerPanel } from '../components/PrinterManagerPanel';
+import { processBillImageUpload } from '../lib/billImageUtils';
 import { WHATSAPP_RENEW_URL } from '../lib/subscriptionService';
 import { AdminMenuManager } from '../components/AdminMenuManager';
 import { AdminInventoryManager } from '../components/AdminInventoryManager';
@@ -44,9 +56,11 @@ export const AdminPage: React.FC = () => {
     multiPrinterState,
     updateRestaurantProfile,
     updatePricingSettings,
+    updatePrinterSettings,
     resetDemoData,
     demoResetting,
   } = usePosStore();
+  const [billAssetError, setBillAssetError] = useState<string | null>(null);
 
   // Restaurant profile draft fields
   const [name, setName] = useState(state.restaurant.name);
@@ -70,6 +84,48 @@ export const AdminPage: React.FC = () => {
     e.preventDefault();
     updateRestaurantProfile({ name, address, gstin });
     showToast('Restaurant profile saved & synced across all tabs');
+  };
+
+  const handleBillLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBillAssetError(null);
+    try {
+      const processed = await processBillImageUpload(file, {
+        maxWidth: 180,
+        maxHeight: 72,
+        label: 'Bill Logo',
+      });
+      updatePrinterSettings({
+        billLogoDataUrl: processed.dataUrl,
+        billLogoEscPos: processed.raster,
+      });
+      showToast(`Bill logo saved (${processed.width}×${processed.height}px)`);
+    } catch (err: unknown) {
+      setBillAssetError(err instanceof Error ? err.message : 'Failed to process bill logo.');
+    }
+  };
+
+  const handlePaymentQrUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBillAssetError(null);
+    try {
+      const processed = await processBillImageUpload(file, {
+        maxWidth: 160,
+        maxHeight: 160,
+        label: 'Payment QR',
+      });
+      updatePrinterSettings({
+        paymentQrDataUrl: processed.dataUrl,
+        paymentQrEscPos: processed.raster,
+      });
+      showToast(`Payment QR saved (${processed.width}×${processed.height}px)`);
+    } catch (err: unknown) {
+      setBillAssetError(err instanceof Error ? err.message : 'Failed to process payment QR.');
+    }
   };
 
   // Live ₹1,000 sample bill calculation preview
@@ -351,6 +407,118 @@ export const AdminPage: React.FC = () => {
               Save Restaurant Details
             </button>
           </form>
+
+          {/* Bill Logo & Payment QR Uploads */}
+          <div className="mt-5 border-t border-stone-200 pt-4">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-stone-600">
+              Bill Header Logo &amp; Footer Payment QR
+            </h3>
+            <p className="mt-0.5 text-[11px] text-stone-500">
+              Auto-resized to keep thermal bills compact (max 2 MB upload).
+            </p>
+
+            {billAssetError && (
+              <div className="mt-2.5 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                {billAssetError}
+              </div>
+            )}
+
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {/* Small Logo (Top of Bill) */}
+              <div className="rounded-xl border border-stone-200 bg-stone-50/60 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-zinc-900">
+                    <ImagePlus className="h-3.5 w-3.5 text-[#C2410C]" />
+                    Bill Logo (Top)
+                  </span>
+                  {state.printer.billLogoDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updatePrinterSettings({
+                          billLogoDataUrl: undefined,
+                          billLogoEscPos: undefined,
+                        });
+                        showToast('Bill logo removed');
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-600 hover:text-red-700"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      Remove
+                    </button>
+                  )}
+                </div>
+                <p className="mt-0.5 text-[10px] text-stone-500">
+                  Fitted to max 180×72 px · Printed at top of bill
+                </p>
+                {state.printer.billLogoDataUrl && (
+                  <div className="mt-2 flex h-16 items-center justify-center rounded-lg border border-stone-200 bg-white p-1.5">
+                    <img
+                      src={state.printer.billLogoDataUrl}
+                      alt="Uploaded Bill Logo"
+                      className="max-h-12 max-w-[140px] object-contain"
+                    />
+                  </div>
+                )}
+                <label className="mt-2.5 flex min-h-[36px] cursor-pointer items-center justify-center rounded-lg border border-stone-300 bg-white px-3 text-xs font-bold text-zinc-800 transition hover:border-[#C2410C] hover:text-[#C2410C]">
+                  {state.printer.billLogoDataUrl ? 'Replace Logo' : 'Upload Small Logo'}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                    onChange={(e) => void handleBillLogoUpload(e)}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              {/* Payment QR (Bottom of Bill) */}
+              <div className="rounded-xl border border-stone-200 bg-stone-50/60 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-zinc-900">
+                    <QrCode className="h-3.5 w-3.5 text-[#C2410C]" />
+                    Payment QR (Bottom)
+                  </span>
+                  {state.printer.paymentQrDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updatePrinterSettings({
+                          paymentQrDataUrl: undefined,
+                          paymentQrEscPos: undefined,
+                        });
+                        showToast('Payment QR removed');
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-600 hover:text-red-700"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      Remove
+                    </button>
+                  )}
+                </div>
+                <p className="mt-0.5 text-[10px] text-stone-500">
+                  Fitted to max 160×160 px · Printed at bottom of bill
+                </p>
+                {state.printer.paymentQrDataUrl && (
+                  <div className="mt-2 flex h-16 items-center justify-center rounded-lg border border-stone-200 bg-white p-1.5">
+                    <img
+                      src={state.printer.paymentQrDataUrl}
+                      alt="Uploaded Payment QR"
+                      className="h-12 w-12 object-contain"
+                    />
+                  </div>
+                )}
+                <label className="mt-2.5 flex min-h-[36px] cursor-pointer items-center justify-center rounded-lg border border-stone-300 bg-white px-3 text-xs font-bold text-zinc-800 transition hover:border-[#C2410C] hover:text-[#C2410C]">
+                  {state.printer.paymentQrDataUrl ? 'Replace QR' : 'Upload Payment QR'}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                    onChange={(e) => void handlePaymentQrUpload(e)}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+          </div>
         </section>
 
         {/* 2. GST & Service Charge Rules */}
@@ -543,6 +711,120 @@ export const AdminPage: React.FC = () => {
               </div>
             </div>
           </div>
+        </section>
+
+        {/* Accepted Payment Modes (POS & Guest QR) */}
+        <section className="lg:col-span-2 rounded-2xl border border-stone-200 bg-white p-5 shadow-2xs">
+          <div className="mb-4 flex items-center gap-2.5">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-orange-50 text-[#C2410C]">
+              <CreditCard className="h-5 w-5" />
+            </span>
+            <div>
+              <h2 className="text-sm font-bold text-zinc-900">
+                Accepted Payment Modes
+              </h2>
+              <p className="text-xs text-stone-500">
+                Only enabled modes are shown on the POS register and Guest QR ordering
+              </p>
+            </div>
+          </div>
+
+          {(() => {
+            const accepted = normalizeAcceptedPaymentModes(
+              state.restaurant.acceptedPaymentModes
+            );
+            const enabledBaseCount = ALL_BASE_PAYMENT_MODES.filter((m) =>
+              accepted.includes(m)
+            ).length;
+            const modeCards: {
+              id: PaymentMode;
+              label: string;
+              hint: string;
+              icon: React.ComponentType<{ className?: string }>;
+            }[] = [
+              { id: 'upi', label: 'UPI', hint: 'POS & Guest QR', icon: Smartphone },
+              { id: 'card', label: 'Card', hint: 'POS & Guest QR', icon: CreditCard },
+              { id: 'cash', label: 'Cash', hint: 'POS & Guest QR', icon: Banknote },
+              {
+                id: 'split',
+                label: 'Split Payment',
+                hint: enabledBaseCount >= 2 ? 'POS register only' : 'Needs 2+ base modes',
+                icon: Split,
+              },
+            ];
+
+            const toggleMode = (modeId: PaymentMode) => {
+              const isEnabled = accepted.includes(modeId);
+              if (modeId !== 'split' && isEnabled && enabledBaseCount <= 1) {
+                showToast('At least one payment mode (UPI, Card, or Cash) must stay enabled');
+                return;
+              }
+              if (modeId === 'split' && !isEnabled && enabledBaseCount < 2) {
+                showToast('Enable at least 2 payment modes to use Split Payment');
+                return;
+              }
+              const nextRaw = isEnabled
+                ? accepted.filter((m) => m !== modeId)
+                : [...accepted, modeId];
+              const nextNormalized = normalizeAcceptedPaymentModes(nextRaw);
+              updateRestaurantProfile({ acceptedPaymentModes: nextNormalized });
+              showToast(
+                `${modeId.toUpperCase()} ${isEnabled ? 'disabled' : 'enabled'} for POS & Guest QR`
+              );
+            };
+
+            return (
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {modeCards.map((mc) => {
+                  const Icon = mc.icon;
+                  const active = accepted.includes(mc.id);
+                  const disabled = mc.id === 'split' && enabledBaseCount < 2;
+                  return (
+                    <button
+                      key={mc.id}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => toggleMode(mc.id)}
+                      className={`flex items-center justify-between gap-3 rounded-xl border p-3.5 text-left transition ${
+                        disabled
+                          ? 'cursor-not-allowed border-stone-200 bg-stone-50 opacity-55'
+                          : active
+                          ? 'border-[#C2410C] bg-orange-50/70'
+                          : 'border-stone-200 bg-white hover:border-stone-300'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          className={`flex h-9 w-9 items-center justify-center rounded-lg ${
+                            active
+                              ? 'bg-[#C2410C] text-white'
+                              : 'bg-stone-100 text-stone-500'
+                          }`}
+                        >
+                          <Icon className="h-4 w-4" />
+                        </span>
+                        <div>
+                          <p className="text-sm font-bold text-zinc-900">{mc.label}</p>
+                          <p className="text-[11px] text-stone-500">{mc.hint}</p>
+                        </div>
+                      </div>
+                      <span
+                        className={`inline-flex h-5 w-9 shrink-0 items-center rounded-full px-0.5 transition-colors ${
+                          active ? 'bg-[#C2410C]' : 'bg-stone-300'
+                        }`}
+                      >
+                        <span
+                          className={`h-4 w-4 rounded-full bg-white shadow-2xs transition-transform ${
+                            active ? 'translate-x-4' : 'translate-x-0'
+                          }`}
+                        />
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })()}
         </section>
       </div>
       )}

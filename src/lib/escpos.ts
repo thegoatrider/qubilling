@@ -7,6 +7,7 @@
 import type { Station } from './pricing-tax-engine';
 import type { PrinterColumns, PrinterDpi, PrinterTechnology } from './printerProfiles';
 import { formatDateDDMMYYYY, formatTimeHHMM } from './dateTimeFormat';
+import { base64ToBytes, type EscPosRasterData } from './billImageUtils';
 
 export interface StructuredPrintJobData {
   restaurantName?: string;
@@ -43,10 +44,14 @@ export interface StructuredPrintJobData {
   changeDuePaise?: number;
   reprintCount?: number;
   specialInstructions?: string;
+  billLogoEscPos?: EscPosRasterData;
+  paymentQrEscPos?: EscPosRasterData;
 }
 
 export const ESC_POS_COMMANDS = {
   INIT: '\x1b\x40',                     // ESC @ (Initialize printer)
+  ALIGN_LEFT: '\x1b\x61\x00',           // ESC a 0
+  ALIGN_CENTER: '\x1b\x61\x01',         // ESC a 1
   FONT_A: '\x1b\x4d\x00',               // ESC M 0 (Standard Font A)
   LINE_SPACE_DEFAULT: '\x1b\x32',       // ESC 2 (Default 1/6-inch line spacing)
   COLOR_BLACK: '\x1b\x72\x00',          // ESC r 0 (Black ribbon on two-color impact)
@@ -60,6 +65,27 @@ export const ESC_POS_COMMANDS = {
 export interface EscPosRenderMeta {
   dpi?: PrinterDpi;
   technology?: PrinterTechnology;
+}
+
+function encodeRasterCommand(raster: EscPosRasterData): Uint8Array {
+  const bitmap = base64ToBytes(raster.dataBase64);
+  const xL = raster.widthBytes & 0xff;
+  const xH = (raster.widthBytes >> 8) & 0xff;
+  const yL = raster.height & 0xff;
+  const yH = (raster.height >> 8) & 0xff;
+  const header = new Uint8Array([0x1d, 0x76, 0x30, 0x00, xL, xH, yL, yH]);
+  const out = new Uint8Array(header.length + bitmap.length);
+  out.set(header, 0);
+  out.set(bitmap, header.length);
+  return out;
+}
+
+function asciiToBytes(text: string): Uint8Array {
+  const bytes = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) {
+    bytes[i] = text.charCodeAt(i) & 0xff;
+  }
+  return bytes;
 }
 
 /**
@@ -106,31 +132,52 @@ export function buildEscPosBytes(
   const feedCount = options?.feedLines ?? (isDotMatrix ? 6 : width === 48 ? 4 : 3);
   const feedStr = '\n'.repeat(Math.max(2, feedCount));
 
-  let payload =
+  const chunks: Uint8Array[] = [];
+  const initStr =
     ESC_POS_COMMANDS.INIT +
     ESC_POS_COMMANDS.FONT_A +
     ESC_POS_COMMANDS.LINE_SPACE_DEFAULT +
-    (isDotMatrix && options?.twoColorRibbon ? ESC_POS_COMMANDS.COLOR_BLACK : '') +
-    formattedBody +
-    feedStr;
+    (isDotMatrix && options?.twoColorRibbon ? ESC_POS_COMMANDS.COLOR_BLACK : '');
+  chunks.push(asciiToBytes(initStr));
 
+  // Top bill logo (receipts only, thermal printers)
+  if (!isDotMatrix && job.type === 'customer_receipt' && job.billLogoEscPos) {
+    chunks.push(asciiToBytes(ESC_POS_COMMANDS.ALIGN_CENTER));
+    chunks.push(encodeRasterCommand(job.billLogoEscPos));
+    chunks.push(asciiToBytes('\n' + ESC_POS_COMMANDS.ALIGN_LEFT));
+  }
+
+  chunks.push(asciiToBytes(formattedBody));
+
+  // Bottom payment QR code (receipts only, thermal printers)
+  if (!isDotMatrix && job.type === 'customer_receipt' && job.paymentQrEscPos) {
+    chunks.push(asciiToBytes('\n' + ESC_POS_COMMANDS.ALIGN_CENTER));
+    chunks.push(encodeRasterCommand(job.paymentQrEscPos));
+    chunks.push(asciiToBytes('\nScan to Pay\n' + ESC_POS_COMMANDS.ALIGN_LEFT));
+  }
+
+  let tail = feedStr;
   if (options?.buzzer && job.type === 'kot_ticket') {
-    payload += ESC_POS_COMMANDS.BUZZER_BEEP;
+    tail += ESC_POS_COMMANDS.BUZZER_BEEP;
   }
   const hasCashPayment =
     job.paymentMode === 'cash' ||
     (job.paymentMode === 'split' &&
       Boolean(job.splitPayments?.some((s) => s.method === 'cash' && s.amountPaise > 0)));
   if (options?.kickDrawer && job.type === 'customer_receipt' && hasCashPayment) {
-    payload += ESC_POS_COMMANDS.KICK_DRAWER;
+    tail += ESC_POS_COMMANDS.KICK_DRAWER;
   }
   if (options?.cut !== false) {
-    payload += ESC_POS_COMMANDS.CUT_PARTIAL;
+    tail += ESC_POS_COMMANDS.CUT_PARTIAL;
   }
+  chunks.push(asciiToBytes(tail));
 
-  const bytes = new Uint8Array(payload.length);
-  for (let i = 0; i < payload.length; i++) {
-    bytes[i] = payload.charCodeAt(i) & 0xff;
+  const totalLen = chunks.reduce((sum, c) => sum + c.length, 0);
+  const bytes = new Uint8Array(totalLen);
+  let offset = 0;
+  for (const c of chunks) {
+    bytes.set(c, offset);
+    offset += c.length;
   }
   return bytes;
 }

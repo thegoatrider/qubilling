@@ -22,7 +22,9 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ALL_BASE_PAYMENT_MODES,
   DISCOUNT_REASONS,
+  normalizeAcceptedPaymentModes,
   type BasePaymentMode,
   type MenuItem,
   type OrderRecord,
@@ -87,8 +89,11 @@ const BASE_PAYMENT_METHODS: ReadonlyArray<{ id: BasePaymentMode; label: string }
   { id: 'card', label: 'Card' },
 ];
 
-function pickAlternateMethod(current: BasePaymentMode): BasePaymentMode {
-  return current === 'cash' ? 'upi' : 'cash';
+function pickAlternateMethod(
+  current: BasePaymentMode,
+  available: readonly BasePaymentMode[] = ALL_BASE_PAYMENT_MODES
+): BasePaymentMode {
+  return available.find((m) => m !== current) ?? current;
 }
 
 function computeSplitPayment(
@@ -124,6 +129,7 @@ const SplitPaymentEditor: React.FC<{
   method1: BasePaymentMode;
   method2: BasePaymentMode;
   amount1Rupees: string;
+  availableMethods?: BasePaymentMode[];
   onChangeMethod1: (m: BasePaymentMode) => void;
   onChangeMethod2: (m: BasePaymentMode) => void;
   onChangeAmount1: (val: string) => void;
@@ -132,10 +138,14 @@ const SplitPaymentEditor: React.FC<{
   method1,
   method2,
   amount1Rupees,
+  availableMethods = ALL_BASE_PAYMENT_MODES,
   onChangeMethod1,
   onChangeMethod2,
   onChangeAmount1,
 }) => {
+  const methodOptions = BASE_PAYMENT_METHODS.filter((m) =>
+    availableMethods.includes(m.id)
+  );
   const { amt1Paise, amt2Paise, valid } = computeSplitPayment(
     totalGrossPaise,
     method1,
@@ -151,11 +161,11 @@ const SplitPaymentEditor: React.FC<{
           onChange={(e) => {
             const next = e.target.value as BasePaymentMode;
             onChangeMethod1(next);
-            if (next === method2) onChangeMethod2(pickAlternateMethod(next));
+            if (next === method2) onChangeMethod2(pickAlternateMethod(next, availableMethods));
           }}
           className="h-8 rounded-lg border border-stone-200 bg-stone-50 px-2 text-xs font-bold text-zinc-800 outline-none focus:border-[#C2410C]"
         >
-          {BASE_PAYMENT_METHODS.map((m) => (
+          {methodOptions.map((m) => (
             <option key={m.id} value={m.id}>
               {m.label}
             </option>
@@ -183,11 +193,11 @@ const SplitPaymentEditor: React.FC<{
           onChange={(e) => {
             const next = e.target.value as BasePaymentMode;
             onChangeMethod2(next);
-            if (next === method1) onChangeMethod1(pickAlternateMethod(next));
+            if (next === method1) onChangeMethod1(pickAlternateMethod(next, availableMethods));
           }}
           className="h-8 rounded-lg border border-stone-200 bg-stone-50 px-2 text-xs font-bold text-zinc-800 outline-none focus:border-[#C2410C]"
         >
-          {BASE_PAYMENT_METHODS.map((m) => (
+          {methodOptions.map((m) => (
             <option key={m.id} value={m.id}>
               {m.label}
             </option>
@@ -281,6 +291,14 @@ export const PosPage: React.FC = () => {
   const [discountError, setDiscountError] = useState('');
 
   // Payment & Tip state
+  const acceptedPaymentModes = useMemo(
+    () => normalizeAcceptedPaymentModes(state.restaurant.acceptedPaymentModes),
+    [state.restaurant.acceptedPaymentModes]
+  );
+  const acceptedBasePaymentModes = useMemo(
+    () => ALL_BASE_PAYMENT_MODES.filter((m) => acceptedPaymentModes.includes(m)),
+    [acceptedPaymentModes]
+  );
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('upi');
   const [cashTenderedRupees, setCashTenderedRupees] = useState<string>('');
   const [splitMethod1, setSplitMethod1] = useState<BasePaymentMode>('cash');
@@ -308,6 +326,46 @@ export const PosPage: React.FC = () => {
   const [settleSplitAmount1Rupees, setSettleSplitAmount1Rupees] = useState<string>('');
   const [settleTipRupees, setSettleTipRupees] = useState<string>('');
 
+  // Keep selected payment & split modes aligned with Admin-accepted payment modes
+  useEffect(() => {
+    if (!acceptedPaymentModes.includes(paymentMode)) {
+      setPaymentMode(acceptedPaymentModes[0]);
+    }
+    if (!acceptedPaymentModes.includes(settlePayMode)) {
+      setSettlePayMode(acceptedPaymentModes[0]);
+    }
+    if (acceptedBasePaymentModes.length >= 2) {
+      const m1 = acceptedBasePaymentModes.includes(splitMethod1)
+        ? splitMethod1
+        : acceptedBasePaymentModes[0];
+      const m2 =
+        acceptedBasePaymentModes.includes(splitMethod2) && splitMethod2 !== m1
+          ? splitMethod2
+          : pickAlternateMethod(m1, acceptedBasePaymentModes);
+      if (m1 !== splitMethod1) setSplitMethod1(m1);
+      if (m2 !== splitMethod2) setSplitMethod2(m2);
+
+      const sm1 = acceptedBasePaymentModes.includes(settleSplitMethod1)
+        ? settleSplitMethod1
+        : acceptedBasePaymentModes[0];
+      const sm2 =
+        acceptedBasePaymentModes.includes(settleSplitMethod2) && settleSplitMethod2 !== sm1
+          ? settleSplitMethod2
+          : pickAlternateMethod(sm1, acceptedBasePaymentModes);
+      if (sm1 !== settleSplitMethod1) setSettleSplitMethod1(sm1);
+      if (sm2 !== settleSplitMethod2) setSettleSplitMethod2(sm2);
+    }
+  }, [
+    acceptedPaymentModes,
+    acceptedBasePaymentModes,
+    paymentMode,
+    settlePayMode,
+    splitMethod1,
+    splitMethod2,
+    settleSplitMethod1,
+    settleSplitMethod2,
+  ]);
+
   // Print preview modal (only opened manually via banner "View", never auto-popped on Save/Complete)
   const [printPreview, setPrintPreview] = useState<{
     order?: OrderRecord;
@@ -315,6 +373,7 @@ export const PosPage: React.FC = () => {
     initialTab?: 'receipt' | string;
   } | null>(null);
   const [directPrintAscii, setDirectPrintAscii] = useState<string>('');
+  const [directPrintHasReceipt, setDirectPrintHasReceipt] = useState<boolean>(false);
 
   // Open/saved running bills across all tables & takeaway
   const openHeldOrders = useMemo(
@@ -719,6 +778,7 @@ export const PosPage: React.FC = () => {
       )
       .join(`\n\n${'-'.repeat(fallbackSpec.columns)}\n\n`);
     setDirectPrintAscii(combinedAscii);
+    setDirectPrintHasReceipt(jobs.some((j) => j.type === 'customer_receipt'));
     setTimeout(() => {
       window.print();
     }, 60);
@@ -807,7 +867,7 @@ export const PosPage: React.FC = () => {
 
     const payload = { order, kots: [] as LocalKotTicket[], initialTab: 'receipt' as const };
     await executeDirectPrint(
-      [buildReceiptPrintJob(state.restaurant, order)],
+      [buildReceiptPrintJob(state.restaurant, order, state.printer)],
       (printerLabel) => `Printed Bill ${order.invoiceNumber} directly to ${printerLabel}`,
       payload
     );
@@ -839,7 +899,7 @@ export const PosPage: React.FC = () => {
         initialTab: 'receipt' as const,
       };
       const jobs = [
-        buildReceiptPrintJob(state.restaurant, result.order),
+        buildReceiptPrintJob(state.restaurant, result.order, state.printer),
         ...result.kots.map((k) => buildKotPrintJob(state.restaurant, k)),
       ];
       await executeDirectPrint(
@@ -1381,7 +1441,17 @@ export const PosPage: React.FC = () => {
         </div>
 
         {/* Payment Mode */}
-        <div className="mb-3 grid grid-cols-4 gap-1.5">
+        <div
+          className={`mb-3 grid gap-1.5 ${
+            acceptedPaymentModes.length === 1
+              ? 'grid-cols-1'
+              : acceptedPaymentModes.length === 2
+              ? 'grid-cols-2'
+              : acceptedPaymentModes.length === 3
+              ? 'grid-cols-3'
+              : 'grid-cols-4'
+          }`}
+        >
           {(
             [
               { id: 'upi', label: 'UPI', icon: Smartphone },
@@ -1389,7 +1459,9 @@ export const PosPage: React.FC = () => {
               { id: 'cash', label: 'Cash', icon: Banknote },
               { id: 'split', label: 'Split', icon: Split },
             ] as const
-          ).map((pm) => {
+          )
+            .filter((pm) => acceptedPaymentModes.includes(pm.id))
+            .map((pm) => {
             const Icon = pm.icon;
             const active = paymentMode === pm.id;
             return (
@@ -1452,6 +1524,7 @@ export const PosPage: React.FC = () => {
             method1={splitMethod1}
             method2={splitMethod2}
             amount1Rupees={splitAmount1Rupees}
+            availableMethods={acceptedBasePaymentModes}
             onChangeMethod1={setSplitMethod1}
             onChangeMethod2={setSplitMethod2}
             onChangeAmount1={setSplitAmount1Rupees}
@@ -1879,6 +1952,11 @@ export const PosPage: React.FC = () => {
                         <span className="text-xs font-semibold text-stone-500">
                           {order.orderNumber}
                         </span>
+                        {order.paymentMode && (
+                          <span className="rounded-md bg-orange-100 px-2 py-0.5 text-[10px] font-bold tracking-wide text-[#C2410C] uppercase">
+                            {order.paymentMode}
+                          </span>
+                        )}
                       </div>
                       {(order.customerName || order.customerPhone) && (
                         <p className="mt-1 truncate text-xs font-semibold text-zinc-700 tabular-nums">
@@ -1898,7 +1976,11 @@ export const PosPage: React.FC = () => {
                         type="button"
                         onClick={() => {
                           setSettlingOrder(order);
-                          setSettlePayMode('upi');
+                          const preferredMode =
+                            order.paymentMode && acceptedPaymentModes.includes(order.paymentMode)
+                              ? order.paymentMode
+                              : acceptedPaymentModes[0];
+                          setSettlePayMode(preferredMode);
                           setSettleTipRupees(
                             order.tipPaise && order.tipPaise > 0
                               ? String(Math.round(order.tipPaise / 100))
@@ -2266,11 +2348,28 @@ export const PosPage: React.FC = () => {
               </div>
             </div>
 
-            <p className="mb-2 text-xs font-semibold tracking-wider text-stone-500 uppercase">
-              Payment Mode Received
-            </p>
-            <div className="mb-3 grid grid-cols-4 gap-1.5">
-              {(['upi', 'card', 'cash', 'split'] as const).map((m) => (
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold tracking-wider text-stone-500 uppercase">
+                Payment Mode Received
+              </p>
+              {settlingOrder.paymentMode && (
+                <span className="rounded-md bg-orange-50 px-2 py-0.5 text-[11px] font-bold text-[#C2410C] uppercase">
+                  Guest selected: {settlingOrder.paymentMode}
+                </span>
+              )}
+            </div>
+            <div
+              className={`mb-3 grid gap-1.5 ${
+                acceptedPaymentModes.length === 1
+                  ? 'grid-cols-1'
+                  : acceptedPaymentModes.length === 2
+                  ? 'grid-cols-2'
+                  : acceptedPaymentModes.length === 3
+                  ? 'grid-cols-3'
+                  : 'grid-cols-4'
+              }`}
+            >
+              {acceptedPaymentModes.map((m) => (
                 <button
                   key={m}
                   type="button"
@@ -2292,6 +2391,7 @@ export const PosPage: React.FC = () => {
                 method1={settleSplitMethod1}
                 method2={settleSplitMethod2}
                 amount1Rupees={settleSplitAmount1Rupees}
+                availableMethods={acceptedBasePaymentModes}
                 onChangeMethod1={setSettleSplitMethod1}
                 onChangeMethod2={setSettleSplitMethod2}
                 onChangeAmount1={setSettleSplitAmount1Rupees}
@@ -2352,13 +2452,34 @@ export const PosPage: React.FC = () => {
 
       {/* Hidden print-only slip container for direct window.print() without modal */}
       {!printPreview && directPrintAscii && (
-        <pre
+        <div
           id="thermal-print-area"
           aria-hidden="true"
-          className="pointer-events-none fixed -left-[9999px] top-0 font-mono text-[11px] leading-[1.38] whitespace-pre text-black opacity-0"
+          className="pointer-events-none fixed -left-[9999px] top-0 text-black opacity-0"
         >
-          {directPrintAscii}
-        </pre>
+          {directPrintHasReceipt && state.printer.billLogoDataUrl && (
+            <div className="mb-2 flex justify-center">
+              <img
+                src={state.printer.billLogoDataUrl}
+                alt="Restaurant Logo"
+                className="max-h-[56px] max-w-[160px] object-contain"
+              />
+            </div>
+          )}
+          <pre className="font-mono text-[11px] leading-[1.38] whitespace-pre">
+            {directPrintAscii}
+          </pre>
+          {directPrintHasReceipt && state.printer.paymentQrDataUrl && (
+            <div className="mt-2.5 flex flex-col items-center">
+              <img
+                src={state.printer.paymentQrDataUrl}
+                alt="Payment QR Code"
+                className="h-[132px] w-[132px] object-contain"
+              />
+              <span className="mt-1 font-mono text-[10px] font-semibold">Scan to Pay</span>
+            </div>
+          )}
+        </div>
       )}
 
       {/* Receipt / KOT Preview Modal (only shown when explicitly opened via View) */}

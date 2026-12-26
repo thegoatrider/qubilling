@@ -1,3 +1,4 @@
+import type { EscPosRasterData } from '../lib/billImageUtils';
 import type { ModifierOption, PricingSettings, Station } from '../lib/pricing-tax-engine';
 import { calculateOrderBill, DEFAULT_PRICING_SETTINGS } from '../lib/pricing-tax-engine';
 import {
@@ -25,6 +26,7 @@ export interface RestaurantProfile {
   name: string;
   address: string;
   gstin: string;
+  acceptedPaymentModes?: PaymentMode[];
 }
 
 export interface PrinterSettings {
@@ -41,10 +43,38 @@ export interface PrinterSettings {
   foodPrinterName: string;
   beveragePrinterName: string;
   dessertPrinterName: string;
+  billLogoDataUrl?: string;
+  billLogoEscPos?: EscPosRasterData;
+  paymentQrDataUrl?: string;
+  paymentQrEscPos?: EscPosRasterData;
 }
 
 export type BasePaymentMode = 'cash' | 'card' | 'upi';
 export type PaymentMode = BasePaymentMode | 'split';
+
+export const ALL_BASE_PAYMENT_MODES: BasePaymentMode[] = ['upi', 'card', 'cash'];
+export const DEFAULT_ACCEPTED_PAYMENT_MODES: PaymentMode[] = ['upi', 'card', 'cash', 'split'];
+
+export function normalizeAcceptedPaymentModes(raw: unknown): PaymentMode[] {
+  if (!Array.isArray(raw)) {
+    return [...DEFAULT_ACCEPTED_PAYMENT_MODES];
+  }
+  const set = new Set<PaymentMode>();
+  for (const item of raw) {
+    if (item === 'upi' || item === 'card' || item === 'cash' || item === 'split') {
+      set.add(item);
+    }
+  }
+  const baseModes = ALL_BASE_PAYMENT_MODES.filter((m) => set.has(m));
+  if (baseModes.length === 0) {
+    return [...DEFAULT_ACCEPTED_PAYMENT_MODES];
+  }
+  const result: PaymentMode[] = [...baseModes];
+  if (baseModes.length >= 2 && set.has('split')) {
+    result.push('split');
+  }
+  return result;
+}
 
 export interface SplitPaymentLeg {
   method: BasePaymentMode;
@@ -140,6 +170,7 @@ export const DEFAULT_RESTAURANT: RestaurantProfile = {
   name: 'My Restaurant',
   address: '',
   gstin: '',
+  acceptedPaymentModes: DEFAULT_ACCEPTED_PAYMENT_MODES,
 };
 
 export const DEFAULT_PRINTER_SETTINGS: PrinterSettings = {

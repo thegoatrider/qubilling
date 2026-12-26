@@ -40,6 +40,7 @@ import {
   createBlankState,
   createDemoSeedState,
   DEFAULT_PRINTER_SETTINGS,
+  normalizeAcceptedPaymentModes,
   type MenuItem,
   type OrderRecord,
   type PaymentMode,
@@ -1022,6 +1023,9 @@ export const PosStoreProvider: React.FC<{
             ...(patch.name !== undefined ? { name: patch.name.trim() || prev.restaurant.name } : {}),
             ...(patch.address !== undefined ? { address: patch.address.trim() } : {}),
             ...(patch.gstin !== undefined ? { gstin: patch.gstin.trim().toUpperCase() } : {}),
+            ...(patch.acceptedPaymentModes !== undefined
+              ? { acceptedPaymentModes: normalizeAcceptedPaymentModes(patch.acceptedPaymentModes) }
+              : {}),
           },
         };
         return { next, result: next };

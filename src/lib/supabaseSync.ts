@@ -2,6 +2,7 @@ import { isSupabaseProxied, supabase } from './supabaseClient';
 import {
   DEFAULT_PRINTER_SETTINGS,
   DEFAULT_RESTAURANT,
+  normalizeAcceptedPaymentModes,
   type MenuItem,
   type OrderRecord,
   type PaymentMode,
@@ -455,6 +456,7 @@ function toSettingsRow(scope: TenantScope, state: PersistedDemoState) {
     printer_settings: {
       ...state.printer,
       _tables: state.tables,
+      _acceptedPaymentModes: normalizeAcceptedPaymentModes(state.restaurant.acceptedPaymentModes),
       ...(scope.organizationId && orgSubscriptionSyncCache.has(scope.organizationId)
         ? { _org_subscription_sync: orgSubscriptionSyncCache.get(scope.organizationId) }
         : {}),
@@ -785,6 +787,8 @@ export async function fetchFullStateFromSupabase(
       : {};
   const tables = normalizeTables(rawPrinterObj._tables);
   delete rawPrinterObj._tables;
+  const acceptedPaymentModes = normalizeAcceptedPaymentModes(rawPrinterObj._acceptedPaymentModes);
+  delete rawPrinterObj._acceptedPaymentModes;
   if (
     scope.organizationId &&
     rawPrinterObj._org_subscription_sync &&
@@ -830,6 +834,7 @@ export async function fetchFullStateFromSupabase(
       name: String(s.name || DEFAULT_RESTAURANT.name),
       address: String(s.address || ''),
       gstin: String(s.gstin || ''),
+      acceptedPaymentModes,
     },
     pricing: {
       foodGstPercent: Number(s.food_gst_percent ?? DEFAULT_PRICING_SETTINGS.foodGstPercent),
@@ -1347,6 +1352,7 @@ export async function fetchGuestRestaurantData(
       name: String(s.name || DEFAULT_RESTAURANT.name),
       address: String(s.address || ''),
       gstin: String(s.gstin || ''),
+      acceptedPaymentModes: normalizeAcceptedPaymentModes(rawPrinterObj._acceptedPaymentModes),
     },
     pricing: {
       foodGstPercent: Number(s.food_gst_percent ?? DEFAULT_PRICING_SETTINGS.foodGstPercent),

@@ -3,19 +3,28 @@ import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
+  Banknote,
   CheckCircle2,
   ChefHat,
   Clock,
+  CreditCard,
   Minus,
   Plus,
   ShoppingBag,
   SlidersHorizontal,
+  Smartphone,
   Sparkles,
   UtensilsCrossed,
   WifiOff,
   X,
 } from 'lucide-react';
-import type { MenuItem, OrderRecord } from '../data/seed';
+import {
+  ALL_BASE_PAYMENT_MODES,
+  normalizeAcceptedPaymentModes,
+  type BasePaymentMode,
+  type MenuItem,
+  type OrderRecord,
+} from '../data/seed';
 import {
   calculateOrderBill,
   formatPaiseInr,
@@ -89,6 +98,7 @@ export const GuestPage: React.FC = () => {
   const [bagOpen, setBagOpen] = useState(false);
   const [orderNote, setOrderNote] = useState('');
   const [tipRupees, setTipRupees] = useState('');
+  const [selectedPaymentMode, setSelectedPaymentMode] = useState<BasePaymentMode | null>(null);
   const [placingOrder, setPlacingOrder] = useState(false);
   const [placeError, setPlaceError] = useState<string | null>(null);
   const [justPlacedOrderNumber, setJustPlacedOrderNumber] = useState<string | null>(null);
@@ -147,6 +157,20 @@ export const GuestPage: React.FC = () => {
   const matchedTable = data?.tables.find((t) => t.number === tableNumber);
   const dineInTableLabel = matchedTable?.label || `Table ${tableNumber}`;
   const activeOrderLabel = orderType === 'takeaway' ? 'Takeaway' : dineInTableLabel;
+
+  const availablePaymentModes = useMemo<BasePaymentMode[]>(() => {
+    const normalized = normalizeAcceptedPaymentModes(
+      data?.restaurant.acceptedPaymentModes
+    );
+    const filtered = ALL_BASE_PAYMENT_MODES.filter((m) => normalized.includes(m));
+    return filtered.length > 0 ? filtered : [...ALL_BASE_PAYMENT_MODES];
+  }, [data?.restaurant.acceptedPaymentModes]);
+
+  useEffect(() => {
+    if (selectedPaymentMode && !availablePaymentModes.includes(selectedPaymentMode)) {
+      setSelectedPaymentMode(null);
+    }
+  }, [availablePaymentModes, selectedPaymentMode]);
 
   const tableOrders = useMemo(
     () =>
@@ -297,6 +321,10 @@ export const GuestPage: React.FC = () => {
       setPlaceError('Please enter a valid 10-digit phone number.');
       return;
     }
+    if (!selectedPaymentMode || !availablePaymentModes.includes(selectedPaymentMode)) {
+      setPlaceError('Please select a payment method before placing your order.');
+      return;
+    }
 
     setPlaceError(null);
     setPlacingOrder(true);
@@ -318,6 +346,7 @@ export const GuestPage: React.FC = () => {
         customerName: cleanName,
         customerPhone: customerPhone.trim(),
         baseStatus: 'payment_pending',
+        paymentMode: selectedPaymentMode,
         items: computed.lineItems,
         subtotalPaise: computed.subtotalPaise,
         discountPaise: 0,
@@ -349,6 +378,7 @@ export const GuestPage: React.FC = () => {
       setCart([]);
       setOrderNote('');
       setTipRupees('');
+      setSelectedPaymentMode(null);
       setBagOpen(false);
       setJustPlacedOrderNumber(orderNumber);
       triggerHaptic('success');
@@ -507,6 +537,11 @@ export const GuestPage: React.FC = () => {
                       <span className="text-sm font-bold text-zinc-900">
                         {order.orderNumber}
                       </span>
+                      {order.paymentMode && (
+                        <span className="rounded-md bg-stone-100 px-2 py-0.5 text-[10px] font-bold tracking-wide text-stone-700 uppercase">
+                          {order.paymentMode}
+                        </span>
+                      )}
                       <span
                         className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
                           derived.orderStatus === 'payment_pending'
@@ -890,6 +925,57 @@ export const GuestPage: React.FC = () => {
                   aria-label="Your phone number"
                   className="h-10 w-full rounded-xl border border-stone-200 bg-white px-3 text-sm tabular-nums outline-none focus:border-[#C2410C]"
                 />
+              </div>
+
+              <div className="space-y-2 rounded-xl border border-stone-200 bg-stone-50/70 p-3">
+                <div className="flex items-center justify-between">
+                  <p className="text-[11px] font-bold tracking-wide text-stone-600 uppercase">
+                    Payment Method <span className="text-red-600">*</span>
+                  </p>
+                  {!selectedPaymentMode && (
+                    <span className="text-[11px] font-medium text-amber-700">
+                      Required
+                    </span>
+                  )}
+                </div>
+                <div
+                  className={`grid gap-2 ${
+                    availablePaymentModes.length === 1
+                      ? 'grid-cols-1'
+                      : availablePaymentModes.length === 2
+                      ? 'grid-cols-2'
+                      : 'grid-cols-3'
+                  }`}
+                >
+                  {availablePaymentModes.map((mode) => {
+                    const meta =
+                      mode === 'upi'
+                        ? { label: 'UPI', icon: Smartphone }
+                        : mode === 'card'
+                        ? { label: 'Card', icon: CreditCard }
+                        : { label: 'Cash', icon: Banknote };
+                    const Icon = meta.icon;
+                    const active = selectedPaymentMode === mode;
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => {
+                          setSelectedPaymentMode(mode);
+                          if (placeError) setPlaceError(null);
+                        }}
+                        className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border text-xs font-bold transition ${
+                          active
+                            ? 'border-[#C2410C] bg-orange-50 text-[#C2410C] shadow-2xs'
+                            : 'border-stone-200 bg-white text-stone-700 hover:border-stone-300'
+                        }`}
+                      >
+                        <Icon className="h-4 w-4" />
+                        {meta.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <input

@@ -1,10 +1,11 @@
-import type { OrderRecord, RestaurantProfile } from '../data/seed';
+import type { OrderRecord, PrinterSettings, RestaurantProfile } from '../data/seed';
 import type { StructuredPrintJobData } from './escpos';
 import type { LocalKotTicket } from './kot-router';
 
 export function buildReceiptPrintJob(
   restaurant: RestaurantProfile,
-  order: OrderRecord
+  order: OrderRecord,
+  printer?: PrinterSettings
 ): StructuredPrintJobData {
   return {
     restaurantName: restaurant.name,
@@ -36,6 +37,8 @@ export function buildReceiptPrintJob(
     splitPayments: order.splitPayments,
     cashTenderedPaise: order.cashTenderedPaise,
     changeDuePaise: order.changeDuePaise,
+    billLogoEscPos: printer?.billLogoEscPos,
+    paymentQrEscPos: printer?.paymentQrEscPos,
   };
 }
 

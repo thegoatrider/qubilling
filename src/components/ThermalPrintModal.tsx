@@ -68,13 +68,13 @@ export const ThermalPrintModal: React.FC<ThermalPrintModalProps> = ({
       return buildTestSlipPrintJob(restaurant, testSlipPrinterName);
     }
     if (activeTab === 'receipt' && order) {
-      return buildReceiptPrintJob(restaurant, order);
+      return buildReceiptPrintJob(restaurant, order, state.printer);
     }
     if (selectedKot) {
       return buildKotPrintJob(restaurant, selectedKot);
     }
     return null;
-  }, [activeTab, order, selectedKot, restaurant, testSlipPrinterName]);
+  }, [activeTab, order, selectedKot, restaurant, testSlipPrinterName, state.printer]);
 
   const activeSpec = useMemo(() => {
     const targetCounter =
@@ -223,6 +223,7 @@ export const ThermalPrintModal: React.FC<ThermalPrintModalProps> = ({
         {/* Thermal Paper Preview */}
         <div className="thin-scroll flex-1 overflow-y-auto bg-stone-100/90 p-5">
           <div
+            id="thermal-print-area"
             className={`mx-auto rounded-md border border-stone-200 bg-white px-4 py-5 shadow-md ${
               paperWidth === 48
                 ? 'w-[370px]'
@@ -231,12 +232,30 @@ export const ThermalPrintModal: React.FC<ThermalPrintModalProps> = ({
                 : 'w-[280px]'
             }`}
           >
-            <pre
-              id="thermal-print-area"
-              className="font-mono-receipt text-[11.5px] leading-[1.42] tracking-tight text-zinc-900 whitespace-pre"
-            >
+            {currentJob?.type === 'customer_receipt' && state.printer.billLogoDataUrl && (
+              <div className="mb-2.5 flex justify-center">
+                <img
+                  src={state.printer.billLogoDataUrl}
+                  alt="Restaurant Logo"
+                  className="max-h-[56px] max-w-[160px] object-contain"
+                />
+              </div>
+            )}
+            <pre className="font-mono-receipt text-[11.5px] leading-[1.42] tracking-tight text-zinc-900 whitespace-pre">
               {asciiText}
             </pre>
+            {currentJob?.type === 'customer_receipt' && state.printer.paymentQrDataUrl && (
+              <div className="mt-3 flex flex-col items-center">
+                <img
+                  src={state.printer.paymentQrDataUrl}
+                  alt="Payment QR Code"
+                  className="h-[132px] w-[132px] object-contain"
+                />
+                <span className="mt-1 font-mono-receipt text-[10px] font-semibold tracking-wide text-zinc-700">
+                  Scan to Pay
+                </span>
+              </div>
+            )}
           </div>
         </div>
 

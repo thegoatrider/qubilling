@@ -23,6 +23,7 @@ import { useAuth } from '../store/authStore';
 import { usePosStore } from '../store/posStore';
 import { formatPaiseInr } from '../lib/pricing-tax-engine';
 import { formatDateTimeDDMMYYYY } from '../lib/dateTimeFormat';
+import { downloadCsvFile } from '../lib/csvDownload';
 import type { OrderRecord, PaymentMode } from '../data/seed';
 import { ThermalPrintModal } from '../components/ThermalPrintModal';
 import {
@@ -110,22 +111,26 @@ export const ReportsPage: React.FC = () => {
   const [period, setPeriod] = useState<ReportPeriod>('weekly');
   const [offset, setOffset] = useState<number>(0);
 
-  // Live overview summaries for all 4 core periods (current week/month/quarter/year)
+  // Live overview summaries for all 5 core periods (today/week/month/quarter/year)
+  const referenceDate = useMemo(
+    () => new Date(),
+    [state.orders, state.stockVariables, period, offset]
+  );
+
   const overview = useMemo(() => {
-    const now = new Date();
     return {
-      today: computePeriodReport(state.orders, state.stockVariables, 'today', 0, now),
-      weekly: computePeriodReport(state.orders, state.stockVariables, 'weekly', 0, now),
-      monthly: computePeriodReport(state.orders, state.stockVariables, 'monthly', 0, now),
-      quarterly: computePeriodReport(state.orders, state.stockVariables, 'quarterly', 0, now),
-      annually: computePeriodReport(state.orders, state.stockVariables, 'annually', 0, now),
+      today: computePeriodReport(state.orders, state.stockVariables, 'today', 0, referenceDate),
+      weekly: computePeriodReport(state.orders, state.stockVariables, 'weekly', 0, referenceDate),
+      monthly: computePeriodReport(state.orders, state.stockVariables, 'monthly', 0, referenceDate),
+      quarterly: computePeriodReport(state.orders, state.stockVariables, 'quarterly', 0, referenceDate),
+      annually: computePeriodReport(state.orders, state.stockVariables, 'annually', 0, referenceDate),
     };
-  }, [state.orders, state.stockVariables]);
+  }, [state.orders, state.stockVariables, referenceDate]);
 
   // Active selected period report
   const report = useMemo(
-    () => computePeriodReport(state.orders, state.stockVariables, period, offset),
-    [state.orders, state.stockVariables, period, offset]
+    () => computePeriodReport(state.orders, state.stockVariables, period, offset, referenceDate),
+    [state.orders, state.stockVariables, period, offset, referenceDate]
   );
 
   // Interactive Revenue & Profit Calculator state (seeded from live POS metrics)
@@ -209,20 +214,16 @@ export const ReportsPage: React.FC = () => {
     return maxVal;
   }, [report.buckets]);
 
-  const handleExportCsv = () => {
-    const csv = buildReportCsv(state.restaurant.name, report);
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    const slug = `${report.bounds.period}-${report.bounds.label}`
+  const exportPeriodCsv = async (targetReport = report) => {
+    const csv = buildReportCsv(state.restaurant.name, targetReport);
+    const slug = `${targetReport.bounds.period}-${targetReport.bounds.label}`
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-');
-    a.download = `report-${slug}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    await downloadCsvFile(`report-${slug}.csv`, csv);
+  };
+
+  const handleExportCsv = () => {
+    void exportPeriodCsv(report);
   };
 
   const selectedOrderKots = selectedOrder
@@ -230,10 +231,11 @@ export const ReportsPage: React.FC = () => {
     : [];
 
   const overviewCards: Array<{
-    id: Exclude<ReportPeriod, 'today'>;
+    id: ReportPeriod;
     title: string;
     data: typeof overview.weekly;
   }> = [
+    { id: 'today', title: 'Today (Day-wise)', data: overview.today },
     { id: 'weekly', title: 'Weekly Revenue', data: overview.weekly },
     { id: 'monthly', title: 'Monthly Revenue', data: overview.monthly },
     { id: 'quarterly', title: 'Quarterly Revenue', data: overview.quarterly },
@@ -268,19 +270,41 @@ export const ReportsPage: React.FC = () => {
               {pendingOrdersCount} Pending Guest
             </span>
           )}
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs font-bold text-zinc-800 shadow-2xs transition hover:border-[#C2410C] hover:text-[#C2410C]"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Export CSV
-          </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-[#C2410C]/30 bg-orange-50/60 px-3 py-1.5 text-xs font-bold text-[#C2410C] shadow-2xs transition hover:bg-[#C2410C] hover:text-white"
+              title="Download CSV for current selected period (revenue + bills)"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export CSV
+            </button>
+            {(
+              [
+                { id: 'today', label: 'Daily CSV', data: overview.today },
+                { id: 'weekly', label: 'Weekly CSV', data: overview.weekly },
+                { id: 'monthly', label: 'Monthly CSV', data: overview.monthly },
+                { id: 'quarterly', label: 'Quarterly CSV', data: overview.quarterly },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => void exportPeriodCsv(item.data)}
+                className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-stone-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-zinc-700 shadow-2xs transition hover:border-[#C2410C] hover:text-[#C2410C]"
+                title={`Download ${item.label} (revenue & bills)`}
+              >
+                <Download className="h-3 w-3" />
+                {item.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
-      {/* 4-Period Revenue Overview Strip (Weekly / Monthly / Quarterly / Annually) */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      {/* 5-Period Revenue Overview Strip (Today / Weekly / Monthly / Quarterly / Annually) */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
         {overviewCards.map((card) => {
           const active = period === card.id && offset === 0;
           return (
@@ -317,7 +341,7 @@ export const ReportsPage: React.FC = () => {
                   {card.data.billCount} {card.data.billCount === 1 ? 'bill' : 'bills'}
                 </span>
                 <span>
-                  Spend: <strong className="text-zinc-700">{formatPaiseInr(card.data.stockSpendPaise, true)}</strong>
+                  Spend: <strong className="text-zinc-700">{formatPaiseInr(card.data.stockSpendPaise)}</strong>
                 </span>
               </div>
             </button>
@@ -395,7 +419,8 @@ export const ReportsPage: React.FC = () => {
             {formatPaiseInr(report.grossRevenuePaise)}
           </p>
           <p className="mt-1 text-xs text-stone-500 tabular-nums">
-            {report.billCount} bills · Avg {formatPaiseInr(report.avgBillPaise)}
+            {report.billCount} {report.billCount === 1 ? 'bill' : 'bills'} · Avg {formatPaiseInr(report.avgBillPaise)}
+            {report.totalTipsPaise > 0 ? ` · Tips ${formatPaiseInr(report.totalTipsPaise)}` : ''}
           </p>
         </div>
 
@@ -408,7 +433,7 @@ export const ReportsPage: React.FC = () => {
             {formatPaiseInr(report.taxableNetSalesPaise)}
           </p>
           <p className="mt-1 text-xs text-stone-500 tabular-nums">
-            Discounts: {formatPaiseInr(report.discountPaise, true)}
+            Discounts: {formatPaiseInr(report.discountPaise)}
           </p>
         </div>
 
@@ -423,7 +448,7 @@ export const ReportsPage: React.FC = () => {
             {formatPaiseInr(report.totalGstPaise)}
           </p>
           <p className="mt-1 text-xs text-stone-500 tabular-nums">
-            C: {formatPaiseInr(report.cgstPaise, true)} · S: {formatPaiseInr(report.sgstPaise, true)}
+            C: {formatPaiseInr(report.cgstPaise)} · S: {formatPaiseInr(report.sgstPaise)}
           </p>
         </div>
 
@@ -546,7 +571,7 @@ export const ReportsPage: React.FC = () => {
                   {formatPaiseInr(q.grossRevenuePaise)}
                 </p>
                 <p className="mt-0.5 text-[11px] text-stone-500">
-                  {q.billCount} bills · Spend {formatPaiseInr(q.stockSpendPaise, true)}
+                  {q.billCount} {q.billCount === 1 ? 'bill' : 'bills'} · Spend {formatPaiseInr(q.stockSpendPaise)}
                 </p>
               </div>
             ))}
@@ -595,6 +620,32 @@ export const ReportsPage: React.FC = () => {
                 </tr>
               ))}
             </tbody>
+            <tfoot>
+              <tr className="border-t-2 border-stone-200 bg-stone-50/80 font-extrabold whitespace-nowrap tabular-nums">
+                <td className="py-2.5 pr-3 text-zinc-900">Total</td>
+                <td className="px-2 py-2.5 text-right text-zinc-800">{report.billCount}</td>
+                <td className="px-2 py-2.5 text-right text-zinc-900">
+                  {formatPaiseInr(report.grossRevenuePaise)}
+                </td>
+                <td className="px-2 py-2.5 text-right text-zinc-800">
+                  {formatPaiseInr(report.taxableNetSalesPaise)}
+                </td>
+                <td className="px-2 py-2.5 text-right text-stone-700">
+                  {formatPaiseInr(report.totalGstPaise)}
+                </td>
+                <td className="px-2 py-2.5 text-right text-amber-800">
+                  {formatPaiseInr(report.stockSpendPaise)}
+                </td>
+                <td
+                  className={`py-2.5 pl-2 text-right ${
+                    report.netProfitPaise >= 0 ? 'text-emerald-700' : 'text-red-600'
+                  }`}
+                >
+                  {report.netProfitPaise < 0 ? '-' : ''}
+                  {formatPaiseInr(Math.abs(report.netProfitPaise))}
+                </td>
+              </tr>
+            </tfoot>
           </table>
         </div>
       </section>
@@ -607,11 +658,16 @@ export const ReportsPage: React.FC = () => {
               <Calculator className="h-5 w-5" />
             </span>
             <div>
-              <h2 className="text-sm font-bold text-zinc-900">
-                Revenue &amp; Profit Calculator (Weekly · Monthly · Quarterly · Annually)
-              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-bold text-zinc-900">
+                  Revenue &amp; Profit Projection Simulator
+                </h2>
+                <span className="rounded-md bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-[#C2410C] uppercase">
+                  What-If Estimate
+                </span>
+              </div>
               <p className="text-xs text-stone-500">
-                Project or simulate revenue, GST, stock spend, and net profit across all 4 timeframes
+                Simulate projected revenue, GST, stock spend, and net profit (not actual ledger totals)
               </p>
             </div>
           </div>
@@ -727,16 +783,16 @@ export const ReportsPage: React.FC = () => {
                     {row.estimatedOrders.toLocaleString('en-IN')}
                   </td>
                   <td className="px-2.5 py-2.5 text-right font-extrabold text-[#C2410C]">
-                    {formatPaiseInr(row.grossRevenuePaise, true)}
+                    {formatPaiseInr(row.grossRevenuePaise)}
                   </td>
                   <td className="px-2.5 py-2.5 text-right font-semibold text-zinc-800">
-                    {formatPaiseInr(row.netRevenuePaise, true)}
+                    {formatPaiseInr(row.netRevenuePaise)}
                   </td>
                   <td className="px-2.5 py-2.5 text-right text-stone-500">
-                    {formatPaiseInr(row.gstPaise, true)}
+                    {formatPaiseInr(row.gstPaise)}
                   </td>
                   <td className="px-2.5 py-2.5 text-right font-semibold text-amber-800">
-                    {formatPaiseInr(row.stockSpendPaise, true)}
+                    {formatPaiseInr(row.stockSpendPaise)}
                   </td>
                   <td className="py-2.5 pl-2.5 text-right">
                     <span
@@ -745,7 +801,7 @@ export const ReportsPage: React.FC = () => {
                       }`}
                     >
                       {row.netProfitPaise < 0 ? '-' : ''}
-                      {formatPaiseInr(Math.abs(row.netProfitPaise), true)}
+                      {formatPaiseInr(Math.abs(row.netProfitPaise))}
                     </span>
                     <span className="ml-1.5 text-[10px] font-semibold text-stone-400">
                       ({row.marginPercent}%)
@@ -754,6 +810,32 @@ export const ReportsPage: React.FC = () => {
                 </tr>
               ))}
             </tbody>
+            <tfoot>
+              <tr className="border-t-2 border-stone-200 bg-stone-50/80 font-extrabold whitespace-nowrap tabular-nums">
+                <td className="py-2.5 pr-3 text-zinc-900">Total</td>
+                <td className="px-2 py-2.5 text-right text-zinc-800">{report.billCount}</td>
+                <td className="px-2 py-2.5 text-right text-zinc-900">
+                  {formatPaiseInr(report.grossRevenuePaise)}
+                </td>
+                <td className="px-2 py-2.5 text-right text-zinc-800">
+                  {formatPaiseInr(report.taxableNetSalesPaise)}
+                </td>
+                <td className="px-2 py-2.5 text-right text-stone-700">
+                  {formatPaiseInr(report.totalGstPaise)}
+                </td>
+                <td className="px-2 py-2.5 text-right text-amber-800">
+                  {formatPaiseInr(report.stockSpendPaise)}
+                </td>
+                <td
+                  className={`py-2.5 pl-2 text-right ${
+                    report.netProfitPaise >= 0 ? 'text-emerald-700' : 'text-red-600'
+                  }`}
+                >
+                  {report.netProfitPaise < 0 ? '-' : ''}
+                  {formatPaiseInr(Math.abs(report.netProfitPaise))}
+                </td>
+              </tr>
+            </tfoot>
           </table>
         </div>
       </section>

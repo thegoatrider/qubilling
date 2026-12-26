@@ -7,6 +7,7 @@ import {
   type Station,
 } from '../lib/pricing-tax-engine';
 import {
+  allocateNextInvoiceSeq,
   decomposeOrderIntoStationKots,
   deriveDailyCountersFromRecords,
   formatInvoiceNumber,
@@ -1565,6 +1566,15 @@ export const PosStoreProvider: React.FC<{
       const { nextState, order, updatedKots } = commit((rawPrev) => {
         const now = new Date();
         const prev = normalizeDailyCounters(rawPrev, now);
+        if (params.openOrderId) {
+          const alreadyPaid = prev.orders.find(
+            (o) => o.id === params.openOrderId && o.baseStatus === 'paid'
+          );
+          if (alreadyPaid) {
+            const existingKots = prev.kots.filter((k) => k.orderId === alreadyPaid.id);
+            return { next: prev, result: { nextState: prev, order: alreadyPaid, updatedKots: existingKots } };
+          }
+        }
         const existing = params.openOrderId
           ? prev.orders.find((o) => o.id === params.openOrderId && o.baseStatus === 'held')
           : findOpenHeldOrderForSlot(
@@ -1578,10 +1588,15 @@ export const PosStoreProvider: React.FC<{
           existing && getLocalDateStamp(new Date(existing.createdAt)) === getLocalDateStamp(now)
             ? parseDailyOrderSeq(existing.orderNumber)
             : null;
-        const nextOrderSeq = existingSeq
-          ? Math.max(prev.orderSeq, existingSeq)
-          : prev.orderSeq + 1;
-        const activeSeq = existingSeq ?? nextOrderSeq;
+        const activeSeq = allocateNextInvoiceSeq(
+          prev.orders,
+          prev.invoiceSeq,
+          prev.orderSeq,
+          existingSeq,
+          now,
+          existing?.id
+        );
+        const nextOrderSeq = Math.max(prev.orderSeq, activeSeq);
         const nextInvoiceSeq = Math.max(prev.invoiceSeq, activeSeq);
         const orderNumber = existing
           ? existing.orderNumber
@@ -1806,7 +1821,14 @@ export const PosStoreProvider: React.FC<{
           getLocalDateStamp(new Date(existing.createdAt)) === getLocalDateStamp(now)
             ? parseDailyOrderSeq(existing.orderNumber)
             : null;
-        const activeSeq = existingSeq ?? prev.orderSeq + 1;
+        const activeSeq = allocateNextInvoiceSeq(
+          prev.orders,
+          prev.invoiceSeq,
+          prev.orderSeq,
+          existingSeq,
+          now,
+          existing.id
+        );
         const nextOrderSeq = Math.max(prev.orderSeq, activeSeq);
         const nextInvoiceSeq = Math.max(prev.invoiceSeq, activeSeq);
         const invoiceNumber = formatInvoiceNumber(activeSeq, now);

@@ -1371,10 +1371,18 @@ export async function insertPublicGuestOrder(
   if (!supabase || !scope.ownerId) {
     throw new Error('Ordering service unavailable');
   }
-  const { error } = await supabase.from('orders').insert(toOrderRow(scope, order));
-  if (error) {
-    throw new Error(error.message);
+  const row = toOrderRow(scope, order);
+  const { error } = await supabase.from('orders').insert(row);
+  if (!error) return;
+  if (error.message && error.message.includes('tip_paise')) {
+    const { tip_paise: _tip, ...legacyRow } = row;
+    const retry = await supabase.from('orders').insert(legacyRow);
+    if (retry.error) {
+      throw new Error(retry.error.message);
+    }
+    return;
   }
+  throw new Error(error.message);
 }
 
 export function subscribeToGuestOrderUpdates(

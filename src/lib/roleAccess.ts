@@ -148,9 +148,12 @@ export function getRolePermissions(
   role?: string | null,
   isDemoEngine = false
 ): RolePermissions {
-  if (isDemoEngine || !role) {
+  if (isDemoEngine) {
     return ROLE_PERMISSIONS_MAP.owner;
   }
+  if (!role) {
+    return ROLE_PERMISSIONS_MAP.staff;
+  }
   const normalized = role.toLowerCase() as QubillOrgRole;
-  return ROLE_PERMISSIONS_MAP[normalized] || ROLE_PERMISSIONS_MAP.owner;
+  return ROLE_PERMISSIONS_MAP[normalized] || ROLE_PERMISSIONS_MAP.staff;
 }

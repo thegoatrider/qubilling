@@ -225,7 +225,7 @@ function createEmptyBuckets(bounds: PeriodBounds): ReportBucket[] {
         bounds.start.getMonth(),
         bounds.start.getDate() + idx
       );
-      return mk(`d-${idx}`, `${day} ${d.getDate()}`);
+      return mk(`d-${idx}`, `${day} ${formatShortDate(d)}`);
     });
   }
 
@@ -286,7 +286,7 @@ export function computePeriodReport(
   const orders = allOrders.filter((o) => {
     if (o.baseStatus !== 'paid') return false;
     const ts = new Date(o.paidAt || o.createdAt).getTime();
-    return ts >= startMs && ts <= endMs;
+    return Number.isFinite(ts) && ts >= startMs && ts <= endMs;
   });
 
   const buckets = createEmptyBuckets(bounds);
@@ -320,53 +320,66 @@ export function computePeriodReport(
   >();
 
   for (const order of orders) {
-    grossRevenuePaise += order.totalGrossPaise;
-    taxableNetSalesPaise += order.taxableBasePaise;
-    cgstPaise += order.cgstPaise;
-    sgstPaise += order.sgstPaise;
-    totalGstPaise += order.totalGstPaise;
-    discountPaise += order.discountPaise;
-    if (order.discountPaise > 0) discountedCount++;
-    serviceChargePaise += order.serviceChargePaise;
-    totalTipsPaise += order.tipPaise || 0;
+    const orderGross = Math.round(Number(order.totalGrossPaise) || 0);
+    const orderTaxable = Math.round(Number(order.taxableBasePaise) || 0);
+    const orderCgst = Math.round(Number(order.cgstPaise) || 0);
+    const orderSgst = Math.round(Number(order.sgstPaise) || 0);
+    const orderGst = Math.round(Number(order.totalGstPaise) || 0);
+    const orderDiscount = Math.round(Number(order.discountPaise) || 0);
+    const orderServiceCharge = Math.round(Number(order.serviceChargePaise) || 0);
+    const orderTip = Math.round(Number(order.tipPaise) || 0);
+
+    grossRevenuePaise += orderGross;
+    taxableNetSalesPaise += orderTaxable;
+    cgstPaise += orderCgst;
+    sgstPaise += orderSgst;
+    totalGstPaise += orderGst;
+    discountPaise += orderDiscount;
+    if (orderDiscount > 0) discountedCount++;
+    serviceChargePaise += orderServiceCharge;
+    totalTipsPaise += orderTip;
 
     if (order.paymentMode === 'split' && order.splitPayments && order.splitPayments.length > 0) {
       paymentModes.split.count += 1;
-      paymentModes.split.totalPaise += order.totalGrossPaise;
+      paymentModes.split.totalPaise += orderGross;
       for (const leg of order.splitPayments) {
         if (paymentModes[leg.method]) {
           paymentModes[leg.method].count += 1;
-          paymentModes[leg.method].totalPaise += leg.amountPaise;
+          paymentModes[leg.method].totalPaise += Math.round(Number(leg.amountPaise) || 0);
         }
       }
-    } else if (order.paymentMode) {
+    } else if (order.paymentMode && paymentModes[order.paymentMode]) {
       paymentModes[order.paymentMode].count += 1;
-      paymentModes[order.paymentMode].totalPaise += order.totalGrossPaise;
+      paymentModes[order.paymentMode].totalPaise += orderGross;
     }
 
     const orderDate = new Date(order.paidAt || order.createdAt);
     const bIdx = getBucketIndex(orderDate, bounds);
     if (buckets[bIdx]) {
-      buckets[bIdx].grossRevenuePaise += order.totalGrossPaise;
-      buckets[bIdx].netSalesPaise += order.taxableBasePaise;
-      buckets[bIdx].gstPaise += order.totalGstPaise;
+      buckets[bIdx].grossRevenuePaise += orderGross;
+      buckets[bIdx].netSalesPaise += orderTaxable;
+      buckets[bIdx].gstPaise += orderGst;
       buckets[bIdx].billCount += 1;
     }
 
     for (const item of order.items) {
-      stationRevenue[item.station].qty += item.quantity;
-      stationRevenue[item.station].totalPaise += item.lineSubtotalPaise;
+      const qty = Number(item.quantity) || 0;
+      const lineSub = Math.round(Number(item.lineSubtotalPaise) || 0);
+      if (stationRevenue[item.station]) {
+        stationRevenue[item.station].qty += qty;
+        stationRevenue[item.station].totalPaise += lineSub;
+      }
 
       const existing = itemAgg.get(item.menuItemId);
       if (existing) {
-        existing.qty += item.quantity;
-        existing.revenuePaise += item.lineSubtotalPaise;
+        existing.qty += qty;
+        existing.revenuePaise += lineSub;
       } else {
         itemAgg.set(item.menuItemId, {
           name: item.name,
           station: item.station,
-          qty: item.quantity,
-          revenuePaise: item.lineSubtotalPaise,
+          qty,
+          revenuePaise: lineSub,
         });
       }
     }
@@ -380,14 +393,15 @@ export function computePeriodReport(
     let varSpend = 0;
     let varCount = 0;
 
-    for (const entry of variable.entries) {
+    for (const entry of variable.entries || []) {
       const ts = new Date(entry.spentAt).getTime();
-      if (ts >= startMs && ts <= endMs) {
-        varSpend += entry.amountPaise;
+      const amt = Math.round(Number(entry.amountPaise) || 0);
+      if (Number.isFinite(ts) && ts >= startMs && ts <= endMs && amt > 0) {
+        varSpend += amt;
         varCount += 1;
         const bIdx = getBucketIndex(new Date(ts), bounds);
         if (buckets[bIdx]) {
-          buckets[bIdx].stockSpendPaise += entry.amountPaise;
+          buckets[bIdx].stockSpendPaise += amt;
         }
       }
     }
@@ -548,17 +562,22 @@ export function buildReportCsv(restaurantName: string, report: PeriodReportMetri
   const lines: string[] = [
     [esc('Restaurant'), esc(restaurantName)].join(','),
     [esc('Report Period'), esc(`${report.bounds.label} (${report.bounds.sublabel})`)].join(','),
+    [esc('Generated At'), esc(new Date().toISOString())].join(','),
     '',
-    [esc('Summary Metric'), esc('Amount (INR)')].join(','),
+    [esc('Summary Metric'), esc('Value')].join(','),
     [esc('Paid Bills'), report.billCount].join(','),
-    [esc('Gross Revenue (incl. GST)'), inr(report.grossRevenuePaise)].join(','),
-    [esc('Taxable Net Sales'), inr(report.taxableNetSalesPaise)].join(','),
-    [esc('CGST'), inr(report.cgstPaise)].join(','),
-    [esc('SGST'), inr(report.sgstPaise)].join(','),
-    [esc('Total GST'), inr(report.totalGstPaise)].join(','),
-    [esc('Discounts Given'), inr(report.discountPaise)].join(','),
-    [esc('Stock Spend'), inr(report.stockSpendPaise)].join(','),
-    [esc('Estimated Net Profit (Net Sales - Stock Spend)'), inr(report.netProfitPaise)].join(','),
+    [esc('Gross Revenue (incl. GST & Tips) (INR)'), inr(report.grossRevenuePaise)].join(','),
+    [esc('Taxable Net Sales (INR)'), inr(report.taxableNetSalesPaise)].join(','),
+    [esc('Service Charge (INR)'), inr(report.serviceChargePaise)].join(','),
+    [esc('CGST (INR)'), inr(report.cgstPaise)].join(','),
+    [esc('SGST (INR)'), inr(report.sgstPaise)].join(','),
+    [esc('Total GST (INR)'), inr(report.totalGstPaise)].join(','),
+    [esc('Tips Collected (INR)'), inr(report.totalTipsPaise)].join(','),
+    [esc('Discounts Given (INR)'), inr(report.discountPaise)].join(','),
+    [esc('Average Bill (INR)'), inr(report.avgBillPaise)].join(','),
+    [esc('Stock Spend (INR)'), inr(report.stockSpendPaise)].join(','),
+    [esc('Estimated Net Profit (Net Sales - Stock Spend) (INR)'), inr(report.netProfitPaise)].join(','),
+    [esc('Profit Margin (%)'), `${report.profitMarginPercent}%`].join(','),
     '',
     [
       esc('Period Breakdown'),
@@ -580,7 +599,121 @@ export function buildReportCsv(restaurantName: string, report: PeriodReportMetri
         inr(b.netProfitPaise),
       ].join(',')
     ),
+    [
+      esc('Total'),
+      report.billCount,
+      inr(report.grossRevenuePaise),
+      inr(report.taxableNetSalesPaise),
+      inr(report.totalGstPaise),
+      inr(report.stockSpendPaise),
+      inr(report.netProfitPaise),
+    ].join(','),
   ];
+
+  if (report.quarterlyRollup && report.quarterlyRollup.length > 0) {
+    lines.push(
+      '',
+      [
+        esc('Quarterly Rollup'),
+        esc('Bills'),
+        esc('Gross Revenue (INR)'),
+        esc('Net Sales (INR)'),
+        esc('GST (INR)'),
+        esc('Stock Spend (INR)'),
+        esc('Net Profit (INR)'),
+      ].join(','),
+      ...report.quarterlyRollup.map((q) =>
+        [
+          esc(q.label),
+          q.billCount,
+          inr(q.grossRevenuePaise),
+          inr(q.netSalesPaise),
+          inr(q.gstPaise),
+          inr(q.stockSpendPaise),
+          inr(q.netProfitPaise),
+        ].join(',')
+      ),
+      [
+        esc('Total'),
+        report.billCount,
+        inr(report.grossRevenuePaise),
+        inr(report.taxableNetSalesPaise),
+        inr(report.totalGstPaise),
+        inr(report.stockSpendPaise),
+        inr(report.netProfitPaise),
+      ].join(',')
+    );
+  }
+
+  lines.push(
+    '',
+    [esc('Payment Mode'), esc('Transactions'), esc('Amount (INR)')].join(','),
+    [esc('UPI'), report.paymentModes.upi.count, inr(report.paymentModes.upi.totalPaise)].join(','),
+    [esc('Card'), report.paymentModes.card.count, inr(report.paymentModes.card.totalPaise)].join(','),
+    [esc('Cash'), report.paymentModes.cash.count, inr(report.paymentModes.cash.totalPaise)].join(','),
+    [
+      esc('Total'),
+      report.paymentModes.upi.count +
+        report.paymentModes.card.count +
+        report.paymentModes.cash.count,
+      inr(
+        report.paymentModes.upi.totalPaise +
+          report.paymentModes.card.totalPaise +
+          report.paymentModes.cash.totalPaise
+      ),
+    ].join(',')
+  );
+
+  if (report.spendByVariable.length > 0) {
+    lines.push(
+      '',
+      [esc('Stock Spend Variable'), esc('Entries'), esc('Amount (INR)')].join(','),
+      ...report.spendByVariable.map((v) =>
+        [esc(v.name), v.entryCount, inr(v.amountPaise)].join(',')
+      ),
+      [
+        esc('Total'),
+        report.spendByVariable.reduce((s, v) => s + v.entryCount, 0),
+        inr(report.stockSpendPaise),
+      ].join(',')
+    );
+  }
+
+  if (report.orders.length > 0) {
+    lines.push(
+      '',
+      [
+        esc('Invoice #'),
+        esc('Date & Time'),
+        esc('Table / Source'),
+        esc('Customer'),
+        esc('Phone'),
+        esc('Payment Mode'),
+        esc('Taxable Net (INR)'),
+        esc('CGST (INR)'),
+        esc('SGST (INR)'),
+        esc('Total GST (INR)'),
+        esc('Tips (INR)'),
+        esc('Grand Total (INR)'),
+      ].join(','),
+      ...report.orders.map((o) =>
+        [
+          esc(o.invoiceNumber || o.orderNumber),
+          esc(o.paidAt || o.createdAt),
+          esc(o.tableLabel),
+          esc(o.customerName || ''),
+          esc(o.customerPhone || ''),
+          esc((o.paymentMode || '').toUpperCase()),
+          inr(o.taxableBasePaise),
+          inr(o.cgstPaise),
+          inr(o.sgstPaise),
+          inr(o.totalGstPaise),
+          inr(o.tipPaise || 0),
+          inr(o.totalGrossPaise),
+        ].join(',')
+      )
+    );
+  }
 
   return lines.join('\n');
 }

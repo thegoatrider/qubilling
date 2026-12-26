@@ -185,6 +185,44 @@ export function mergeDailyCounters(
 }
 
 /**
+ * Allocates a collision-free daily invoice sequence number for `date`.
+ * Prefers `preferredSeq` (e.g. matching a held order's daily ORD-XXX number)
+ * when that invoice number has not already been issued to another order;
+ * otherwise advances past both `currentInvoiceSeq` / `currentOrderSeq` and any
+ * existing invoice numbers in `orders` for that date.
+ */
+export function allocateNextInvoiceSeq(
+  orders: ReadonlyArray<{ id?: string; invoiceNumber?: string }>,
+  currentInvoiceSeq: number,
+  currentOrderSeq: number,
+  preferredSeq?: number | null,
+  date = new Date(),
+  excludeOrderId?: string
+): number {
+  const usedNumbers = new Set<string>();
+  for (const order of orders) {
+    if (!order.invoiceNumber) continue;
+    if (excludeOrderId && order.id === excludeOrderId) continue;
+    usedNumbers.add(order.invoiceNumber.trim().toUpperCase());
+  }
+
+  if (
+    preferredSeq != null &&
+    Number.isFinite(preferredSeq) &&
+    preferredSeq > 0 &&
+    !usedNumbers.has(formatInvoiceNumber(preferredSeq, date).toUpperCase())
+  ) {
+    return preferredSeq;
+  }
+
+  let candidate = Math.max(currentInvoiceSeq, currentOrderSeq) + 1;
+  while (usedNumbers.has(formatInvoiceNumber(candidate, date).toUpperCase())) {
+    candidate += 1;
+  }
+  return candidate;
+}
+
+/**
  * Pure decomposition of an order into station-grouped KOT tickets.
  */
 export function decomposeOrderIntoStationKots(

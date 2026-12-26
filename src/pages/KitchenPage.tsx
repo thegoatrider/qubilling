@@ -125,11 +125,31 @@ export const KitchenPage: React.FC = () => {
 
   const isDoneStatus = (s: KotStatus) => s === 'ready' || s === 'served';
 
+  const isSameLocalDay = (iso: string | undefined, refMs: number): boolean => {
+    if (!iso) return false;
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return false;
+    const ref = new Date(refMs);
+    return (
+      d.getFullYear() === ref.getFullYear() &&
+      d.getMonth() === ref.getMonth() &&
+      d.getDate() === ref.getDate()
+    );
+  };
+
+  const todayDayKey = (() => {
+    const d = new Date(nowMs);
+    return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+  })();
+
   const visibleKots = useMemo(() => {
+    const refMs = Date.now();
     return state.kots
       .filter((k) => {
         if (k.status === 'rejected') return false;
-        return showReady ? true : !isDoneStatus(k.status);
+        if (!isDoneStatus(k.status)) return true;
+        if (!showReady) return false;
+        return isSameLocalDay(k.readyAt || k.createdAt, refMs);
       })
       .sort((a, b) => {
         const aDone = isDoneStatus(a.status) ? 1 : 0;
@@ -139,19 +159,25 @@ export const KitchenPage: React.FC = () => {
           ? new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
           : new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       });
-  }, [state.kots, showReady]);
+  }, [state.kots, showReady, todayDayKey]);
 
   const counts = useMemo(() => {
+    const refMs = Date.now();
     let pending = 0;
     let accepted = 0;
     let ready = 0;
     for (const k of state.kots) {
       if (k.status === 'pending') pending++;
       else if (k.status === 'accepted' || k.status === 'preparing') accepted++;
-      else if (k.status === 'ready' || k.status === 'served') ready++;
+      else if (
+        (k.status === 'ready' || k.status === 'served') &&
+        isSameLocalDay(k.readyAt || k.createdAt, refMs)
+      ) {
+        ready++;
+      }
     }
     return { pending, accepted, ready };
-  }, [state.kots]);
+  }, [state.kots, todayDayKey]);
 
   const livePreviewKot = previewKot
     ? state.kots.find((k) => k.id === previewKot.id) || previewKot
@@ -198,7 +224,7 @@ export const KitchenPage: React.FC = () => {
                 : 'border-stone-200 bg-stone-50 text-stone-600 hover:bg-stone-100'
             }`}
           >
-            {showReady ? `Showing Ready (${counts.ready})` : `Show Ready (${counts.ready})`}
+            {showReady ? `Showing Today's Ready (${counts.ready})` : `Show Ready (${counts.ready})`}
           </button>
         </div>
       </div>

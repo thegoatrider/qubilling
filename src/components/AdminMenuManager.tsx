@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { usePosStore } from '../store/posStore';
 import { formatPaiseInr, type Station } from '../lib/pricing-tax-engine';
+import { downloadCsvFile } from '../lib/csvDownload';
 import type { MenuItem } from '../data/seed';
 
 interface AdminMenuManagerProps {
@@ -241,16 +242,8 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({ onNotify }) 
     e.target.value = '';
   };
 
-  const handleDownloadTemplate = () => {
-    const blob = new Blob([DEMO_MENU_CSV], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'menu-template.csv';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const handleDownloadTemplate = async () => {
+    await downloadCsvFile('menu-template.csv', DEMO_MENU_CSV);
     onNotify('Downloaded menu-template.csv');
   };
 
@@ -591,7 +584,7 @@ export const AdminMenuManager: React.FC<AdminMenuManagerProps> = ({ onNotify }) 
                 className="inline-flex h-8 items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 text-xs font-semibold text-stone-700 hover:bg-stone-100"
               >
                 <Download className="h-3.5 w-3.5" />
-                Template
+                Download Template
               </button>
               <button
                 type="button"

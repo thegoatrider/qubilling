@@ -215,7 +215,7 @@ class MultiPrinterManager {
       technology: spec.technology,
       twoColorRibbon: spec.supportsTwoColorRibbon,
       feedLines: spec.feedLinesAfterPrint,
-      cut: spec.supportsAutoCut ? globalOptions.cut : false,
+      cut: globalOptions.cut !== false,
       buzzer: spec.supportsBuzzer ? globalOptions.buzzer : false,
       kickDrawer: spec.supportsCashDrawer ? globalOptions.kickDrawer : false,
     };

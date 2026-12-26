@@ -1460,9 +1460,10 @@ export class DirectThermalPrinterManager {
         }
       }
       for (const job of jobs) {
+        const isBle32 = this.state.transport === 'ble' && options.paperWidth === 32;
         const bytes = buildEscPosBytes(job, options.paperWidth, {
-          // Many portable 2-inch BLE printers lack cutters/buzzers and drop GATT on ESC B / GS V
-          cut: isBluetooth && options.paperWidth === 32 ? false : options.cut,
+          // Always cut KOTs when auto-cut is enabled; only guard non-KOT slips on 2-inch BLE
+          cut: isBle32 && job.type !== 'kot_ticket' ? false : options.cut,
           buzzer: isBluetooth ? false : options.buzzer,
           kickDrawer: isBluetooth ? false : options.kickDrawer,
           dpi: options.dpi,

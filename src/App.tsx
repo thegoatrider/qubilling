@@ -153,6 +153,7 @@ const ProtectedStaffApp: React.FC = () => {
       organizationId={organizationId}
       outletId={outletId}
       isSingleOutlet={!activeOrg || activeOrg.outlets.length <= 1}
+      isPrimaryOutlet={Boolean(activeOutlet?.is_primary)}
       isDemoEngine={isDemoEngine}
       defaultProfile={defaultProfile}
     >

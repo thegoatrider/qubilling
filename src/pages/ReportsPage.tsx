@@ -10,9 +10,11 @@ import {
   Download,
   Eye,
   IndianRupee,
+  Pencil,
   Receipt,
   RefreshCw,
   Smartphone,
+  Split,
   Trash2,
   TrendingUp,
   UtensilsCrossed,
@@ -24,7 +26,7 @@ import { usePosStore } from '../store/posStore';
 import { formatPaiseInr } from '../lib/pricing-tax-engine';
 import { formatDateTimeDDMMYYYY } from '../lib/dateTimeFormat';
 import { downloadCsvFile } from '../lib/csvDownload';
-import type { OrderRecord, PaymentMode } from '../data/seed';
+import type { OrderRecord, PaymentMode, SplitPaymentLeg } from '../data/seed';
 import { ThermalPrintModal } from '../components/ThermalPrintModal';
 import {
   buildReportCsv,
@@ -43,14 +45,18 @@ const PERIOD_TABS: Array<{ id: ReportPeriod; label: string }> = [
 ];
 
 const HOLD_DELETE_DURATION_MS = 1200;
+const HOLD_DELETE_COOLDOWN_MS = 1000;
+let lastHoldDeleteCompletedAt = 0;
 
 const HoldToDeleteButton: React.FC<{
+  orderId: string;
   label: string;
   onConfirmDelete: () => void;
-}> = ({ label, onConfirmDelete }) => {
+}> = ({ orderId, label, onConfirmDelete }) => {
   const [progress, setProgress] = useState(0);
   const timerRef = useRef<number | null>(null);
   const startRef = useRef<number>(0);
+  const firedForOrderRef = useRef<string | null>(null);
 
   const cancelHold = () => {
     if (timerRef.current !== null) {
@@ -60,43 +66,75 @@ const HoldToDeleteButton: React.FC<{
     setProgress(0);
   };
 
-  useEffect(() => cancelHold, []);
+  useEffect(() => {
+    firedForOrderRef.current = null;
+    cancelHold();
+    return cancelHold;
+  }, [orderId]);
 
   const startHold = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
+    if (Date.now() - lastHoldDeleteCompletedAt < HOLD_DELETE_COOLDOWN_MS) return;
+    if (firedForOrderRef.current === orderId) return;
     cancelHold();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore if pointer capture is unsupported
+    }
     startRef.current = Date.now();
     timerRef.current = window.setInterval(() => {
       const elapsed = Date.now() - startRef.current;
       const pct = Math.min(100, (elapsed / HOLD_DELETE_DURATION_MS) * 100);
       setProgress(pct);
       if (elapsed >= HOLD_DELETE_DURATION_MS) {
-        cancelHold();
-        onConfirmDelete();
+        if (timerRef.current !== null) {
+          window.clearInterval(timerRef.current);
+          timerRef.current = null;
+        }
+        if (firedForOrderRef.current !== orderId) {
+          firedForOrderRef.current = orderId;
+          lastHoldDeleteCompletedAt = Date.now();
+          setProgress(0);
+          onConfirmDelete();
+        }
       }
-    }, 30);
+    }, 25);
+  };
+
+  const endHold = (e: React.PointerEvent<HTMLButtonElement>) => {
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore
+    }
+    cancelHold();
   };
 
   return (
     <button
       type="button"
       onPointerDown={startHold}
-      onPointerUp={cancelHold}
-      onPointerLeave={cancelHold}
-      onPointerCancel={cancelHold}
+      onPointerUp={endHold}
+      onPointerLeave={endHold}
+      onPointerCancel={endHold}
       onContextMenu={(e) => e.preventDefault()}
       title="Press and hold to delete bill"
       aria-label={label}
-      className="relative inline-flex touch-none select-none items-center gap-1 overflow-hidden rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-red-600 transition hover:bg-red-50"
+      className={`relative inline-flex touch-none select-none items-center gap-1 overflow-hidden rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+        progress >= 45 ? 'border-red-600 text-white' : 'text-red-600 hover:bg-red-50'
+      }`}
     >
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-y-0 left-0 bg-red-600/20 transition-[width] duration-75"
+        className="pointer-events-none absolute inset-y-0 left-0 bg-red-600 transition-[width] duration-75 ease-linear"
         style={{ width: `${progress}%` }}
       />
       <Trash2 className="relative z-10 h-3.5 w-3.5" />
       <span className="relative z-10">
-        {progress > 0 ? 'Hold...' : 'Hold to Delete'}
+        {progress > 0 ? 'Deleting...' : 'Hold to Delete'}
       </span>
     </button>
   );
@@ -104,9 +142,71 @@ const HoldToDeleteButton: React.FC<{
 
 export const ReportsPage: React.FC = () => {
   const { rolePermissions } = useAuth();
-  const { state, incrementKotReprint, deletePaidOrder } = usePosStore();
+  const isOwner = rolePermissions.role === 'owner';
+  const {
+    state,
+    incrementKotReprint,
+    deletePaidOrder,
+    updatePaidOrderPaymentMode,
+  } = usePosStore();
   const [selectedOrder, setSelectedOrder] = useState<OrderRecord | null>(null);
   const [viewingOrder, setViewingOrder] = useState<OrderRecord | null>(null);
+  const [editingPaymentOrder, setEditingPaymentOrder] = useState<OrderRecord | null>(null);
+  const [editPaymentMode, setEditPaymentMode] = useState<PaymentMode>('upi');
+  const [editSplitUpi, setEditSplitUpi] = useState<string>('');
+  const [editSplitCard, setEditSplitCard] = useState<string>('');
+  const [editSplitCash, setEditSplitCash] = useState<string>('');
+  const [editPaymentError, setEditPaymentError] = useState<string | null>(null);
+
+  const openEditPaymentModal = (order: OrderRecord) => {
+    const mode = order.paymentMode || 'upi';
+    setEditingPaymentOrder(order);
+    setEditPaymentMode(mode);
+    setEditPaymentError(null);
+    if (mode === 'split' && order.splitPayments && order.splitPayments.length > 0) {
+      const byMethod = { upi: 0, card: 0, cash: 0 };
+      for (const leg of order.splitPayments) {
+        byMethod[leg.method] = (byMethod[leg.method] || 0) + leg.amountPaise;
+      }
+      setEditSplitUpi(byMethod.upi > 0 ? (byMethod.upi / 100).toFixed(2) : '');
+      setEditSplitCard(byMethod.card > 0 ? (byMethod.card / 100).toFixed(2) : '');
+      setEditSplitCash(byMethod.cash > 0 ? (byMethod.cash / 100).toFixed(2) : '');
+    } else {
+      setEditSplitUpi('');
+      setEditSplitCard('');
+      setEditSplitCash('');
+    }
+  };
+
+  const handleSavePaymentEdit = () => {
+    if (!editingPaymentOrder || !isOwner) return;
+    if (editPaymentMode === 'split') {
+      const legs: SplitPaymentLeg[] = [];
+      const u = Math.round((parseFloat(editSplitUpi) || 0) * 100);
+      const c = Math.round((parseFloat(editSplitCard) || 0) * 100);
+      const k = Math.round((parseFloat(editSplitCash) || 0) * 100);
+      if (u > 0) legs.push({ method: 'upi', amountPaise: u });
+      if (c > 0) legs.push({ method: 'card', amountPaise: c });
+      if (k > 0) legs.push({ method: 'cash', amountPaise: k });
+      if (legs.length < 2) {
+        setEditPaymentError('Enter amounts for at least two payment methods for Split.');
+        return;
+      }
+      const sum = u + c + k;
+      if (sum !== editingPaymentOrder.totalGrossPaise) {
+        setEditPaymentError(
+          `Split total (${formatPaiseInr(sum)}) must equal bill total (${formatPaiseInr(
+            editingPaymentOrder.totalGrossPaise
+          )}).`
+        );
+        return;
+      }
+      updatePaidOrderPaymentMode(editingPaymentOrder.id, 'split', legs);
+    } else {
+      updatePaidOrderPaymentMode(editingPaymentOrder.id, editPaymentMode);
+    }
+    setEditingPaymentOrder(null);
+  };
 
   // Active report period + offset (0 = current, -1 = previous, etc.)
   const [period, setPeriod] = useState<ReportPeriod>('weekly');
@@ -1136,17 +1236,30 @@ export const ReportsPage: React.FC = () => {
                           View Bill
                         </button>
                         {rolePermissions.canManageReportBills && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedOrder(order)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-zinc-700 transition hover:border-[#C2410C] hover:text-[#C2410C]"
+                            title="Reprint bill"
+                          >
+                            <UtensilsCrossed className="h-3.5 w-3.5" />
+                            Reprint
+                          </button>
+                        )}
+                        {isOwner && (
                           <>
                             <button
                               type="button"
-                              onClick={() => setSelectedOrder(order)}
+                              onClick={() => openEditPaymentModal(order)}
                               className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-zinc-700 transition hover:border-[#C2410C] hover:text-[#C2410C]"
-                              title="Reprint bill"
+                              title="Edit payment method (Owner only)"
                             >
-                              <UtensilsCrossed className="h-3.5 w-3.5" />
-                              Reprint
+                              <Pencil className="h-3.5 w-3.5" />
+                              Edit Payment
                             </button>
                             <HoldToDeleteButton
+                              key={order.id}
+                              orderId={order.id}
                               label={`Hold to delete ${order.invoiceNumber || order.orderNumber}`}
                               onConfirmDelete={() => deletePaidOrder(order.id)}
                             />
@@ -1270,6 +1383,20 @@ export const ReportsPage: React.FC = () => {
             </div>
 
             <div className="flex items-center justify-end gap-2 border-t border-stone-100 bg-stone-50/70 px-5 py-3">
+              {isOwner && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = viewingOrder;
+                    setViewingOrder(null);
+                    openEditPaymentModal(target);
+                  }}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3.5 text-xs font-bold text-zinc-800 hover:border-[#C2410C] hover:text-[#C2410C]"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  Edit Payment
+                </button>
+              )}
               {rolePermissions.canManageReportBills && (
                 <button
                   type="button"
@@ -1290,6 +1417,135 @@ export const ReportsPage: React.FC = () => {
                 className="min-h-[38px] rounded-xl bg-zinc-900 px-4 text-xs font-bold text-white hover:bg-zinc-800"
               >
                 Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isOwner && editingPaymentOrder && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit Bill Payment Method"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setEditingPaymentOrder(null);
+          }}
+        >
+          <div className="w-full max-w-md rounded-2xl border border-stone-200 bg-white p-5 shadow-2xl">
+            <div className="flex items-start justify-between border-b border-stone-200 pb-3">
+              <div>
+                <h3 className="text-base font-extrabold text-zinc-900">
+                  Edit Payment Method
+                </h3>
+                <p className="mt-0.5 text-xs text-stone-500">
+                  {editingPaymentOrder.invoiceNumber || editingPaymentOrder.orderNumber} ·{' '}
+                  {formatPaiseInr(editingPaymentOrder.totalGrossPaise)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingPaymentOrder(null)}
+                className="rounded-lg p-1.5 text-stone-500 hover:bg-stone-100 hover:text-zinc-900"
+                aria-label="Close edit payment dialog"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {(
+                [
+                  { id: 'upi', label: 'UPI', Icon: Smartphone },
+                  { id: 'card', label: 'Card', Icon: CreditCard },
+                  { id: 'cash', label: 'Cash', Icon: Banknote },
+                  { id: 'split', label: 'Split', Icon: Split },
+                ] as const
+              ).map(({ id, label, Icon }) => {
+                const active = editPaymentMode === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => {
+                      setEditPaymentMode(id);
+                      setEditPaymentError(null);
+                    }}
+                    className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-bold transition ${
+                      active
+                        ? 'border-[#C2410C] bg-[#C2410C] text-white shadow-xs'
+                        : 'border-stone-200 bg-stone-50/50 text-zinc-700 hover:border-stone-300'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {editPaymentMode === 'split' && (
+              <div className="mt-4 grid grid-cols-3 gap-2.5">
+                <label className="block text-[11px] font-semibold text-zinc-700">
+                  UPI (₹)
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={editSplitUpi}
+                    onChange={(e) => setEditSplitUpi(e.target.value)}
+                    placeholder="0.00"
+                    className="mt-1 w-full rounded-xl border border-stone-200 px-2.5 py-2 text-xs font-semibold text-zinc-900 focus:border-[#C2410C] focus:outline-none"
+                  />
+                </label>
+                <label className="block text-[11px] font-semibold text-zinc-700">
+                  Card (₹)
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={editSplitCard}
+                    onChange={(e) => setEditSplitCard(e.target.value)}
+                    placeholder="0.00"
+                    className="mt-1 w-full rounded-xl border border-stone-200 px-2.5 py-2 text-xs font-semibold text-zinc-900 focus:border-[#C2410C] focus:outline-none"
+                  />
+                </label>
+                <label className="block text-[11px] font-semibold text-zinc-700">
+                  Cash (₹)
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={editSplitCash}
+                    onChange={(e) => setEditSplitCash(e.target.value)}
+                    placeholder="0.00"
+                    className="mt-1 w-full rounded-xl border border-stone-200 px-2.5 py-2 text-xs font-semibold text-zinc-900 focus:border-[#C2410C] focus:outline-none"
+                  />
+                </label>
+              </div>
+            )}
+
+            {editPaymentError && (
+              <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                {editPaymentError}
+              </div>
+            )}
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingPaymentOrder(null)}
+                className="rounded-xl border border-stone-200 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-700 hover:bg-stone-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSavePaymentEdit}
+                className="rounded-xl bg-[#C2410C] px-4 py-2 text-xs font-bold text-white shadow-2xs transition hover:bg-[#9A3412]"
+              >
+                Save Payment Method
               </button>
             </div>
           </div>

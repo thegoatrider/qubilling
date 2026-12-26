@@ -407,6 +407,11 @@ export interface PosStoreContextValue {
   };
   voidOpenBill: (orderId: string) => void;
   deletePaidOrder: (orderId: string) => void;
+  updatePaidOrderPaymentMode: (
+    orderId: string,
+    paymentMode: PaymentMode,
+    splitPayments?: SplitPaymentLeg[]
+  ) => void;
   createGuestOrder: (params: {
     tableNumber: number;
     items: LineItemInput[];
@@ -487,6 +492,7 @@ export const PosStoreProvider: React.FC<{
   organizationId?: string | null;
   outletId?: string | null;
   isSingleOutlet?: boolean;
+  isPrimaryOutlet?: boolean;
   isDemoEngine?: boolean;
   defaultProfile?: Partial<RestaurantProfile>;
   children: React.ReactNode;
@@ -495,6 +501,7 @@ export const PosStoreProvider: React.FC<{
   organizationId = null,
   outletId = null,
   isSingleOutlet = false,
+  isPrimaryOutlet = false,
   isDemoEngine = false,
   defaultProfile,
   children,
@@ -674,7 +681,7 @@ export const PosStoreProvider: React.FC<{
         }
 
         // 2. Fetch latest authoritative cloud state (with legacy/single-outlet rescue)
-        const remote = await fetchFullStateFromSupabase(scope, { isSingleOutlet });
+        const remote = await fetchFullStateFromSupabase(scope, { isSingleOutlet, isPrimaryOutlet });
         if (
           cancelled ||
           inFlightWritesRef.current > 0 ||
@@ -818,7 +825,7 @@ export const PosStoreProvider: React.FC<{
       window.removeEventListener('online', handleBackOnline);
       window.clearInterval(retryTimer);
     };
-  }, [scope, workspaceKey, defaultProfile, isDemoEngine, ownerId, isSingleOutlet, flushSyncQueue, runCloudWrite]);
+  }, [scope, workspaceKey, defaultProfile, isDemoEngine, ownerId, isSingleOutlet, isPrimaryOutlet, flushSyncQueue, runCloudWrite]);
 
   useEffect(() => {
     const unsubMulti = multiPrinter.subscribe((snap) => {
@@ -1777,6 +1784,35 @@ export const PosStoreProvider: React.FC<{
     [commit, runCloudWrite]
   );
 
+  const updatePaidOrderPaymentMode = useCallback(
+    (orderId: string, paymentMode: PaymentMode, splitPayments?: SplitPaymentLeg[]) => {
+      const updated = commit((prev) => {
+        let target: OrderRecord | null = null;
+        const orders = prev.orders.map((o) => {
+          if (o.id === orderId && o.baseStatus === 'paid') {
+            target = {
+              ...o,
+              paymentMode,
+              splitPayments: paymentMode === 'split' ? splitPayments : undefined,
+              cashTenderedPaise: paymentMode === 'cash' ? o.totalGrossPaise : undefined,
+              changeDuePaise: paymentMode === 'cash' ? 0 : undefined,
+            };
+            return target;
+          }
+          return o;
+        });
+        return {
+          next: { ...prev, orders },
+          result: target as OrderRecord | null,
+        };
+      });
+      if (updated) {
+        runCloudWrite({ type: 'orders_batch', orders: [updated] });
+      }
+    },
+    [commit, runCloudWrite]
+  );
+
   const createGuestOrder = useCallback(
     (params: {
       tableNumber: number;
@@ -2238,6 +2274,7 @@ export const PosStoreProvider: React.FC<{
         completePosOrder,
         voidOpenBill,
         deletePaidOrder,
+        updatePaidOrderPaymentMode,
         createGuestOrder,
         markGuestOrderPaid,
         ensureGuestOrderKots,

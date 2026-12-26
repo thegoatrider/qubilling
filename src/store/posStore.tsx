@@ -13,6 +13,7 @@ import {
   formatInvoiceNumber,
   getLocalDateStamp,
   mergeDailyCounters,
+  parseDailyKotSeq,
   parseDailyOrderSeq,
   type DailyCounters,
   type LocalKotTicket,
@@ -1469,14 +1470,30 @@ export const PosStoreProvider: React.FC<{
           };
         });
 
-        const existingSeq =
-          existing && getLocalDateStamp(new Date(existing.createdAt)) === getLocalDateStamp(now)
+        const todayStamp = getLocalDateStamp(now);
+        const existingKots = existing ? prev.kots.filter((k) => k.orderId === existing.id) : [];
+        let existingSeq: number | null =
+          existing && getLocalDateStamp(new Date(existing.createdAt)) === todayStamp
             ? parseDailyOrderSeq(existing.orderNumber)
             : null;
-        const nextOrderSeq = existingSeq
-          ? Math.max(prev.orderSeq, existingSeq)
-          : prev.orderSeq + 1;
-        const activeSeq = existingSeq ?? nextOrderSeq;
+        if (existingSeq === null) {
+          for (const k of existingKots) {
+            const parsed = parseDailyKotSeq(k.kotNumber, todayStamp, k.station);
+            if (parsed) {
+              existingSeq = parsed.seq;
+              break;
+            }
+          }
+        }
+        const activeSeq = allocateNextInvoiceSeq(
+          prev.orders,
+          prev.invoiceSeq,
+          prev.orderSeq,
+          existingSeq,
+          now,
+          existing?.id
+        );
+        const nextOrderSeq = Math.max(prev.orderSeq, activeSeq);
         const orderNumber = existing
           ? existing.orderNumber
           : `ORD-${String(activeSeq).padStart(3, '0')}`;
@@ -1530,7 +1547,8 @@ export const PosStoreProvider: React.FC<{
                   createdAt: now.toISOString(),
                 },
                 allocate,
-                now
+                now,
+                existingKots.length
               )
             : [];
 
@@ -1584,10 +1602,21 @@ export const PosStoreProvider: React.FC<{
               params.tableNumber
             );
 
-        const existingSeq =
-          existing && getLocalDateStamp(new Date(existing.createdAt)) === getLocalDateStamp(now)
+        const todayStamp = getLocalDateStamp(now);
+        const existingKots = existing ? prev.kots.filter((k) => k.orderId === existing.id) : [];
+        let existingSeq: number | null =
+          existing && getLocalDateStamp(new Date(existing.createdAt)) === todayStamp
             ? parseDailyOrderSeq(existing.orderNumber)
             : null;
+        if (existingSeq === null) {
+          for (const k of existingKots) {
+            const parsed = parseDailyKotSeq(k.kotNumber, todayStamp, k.station);
+            if (parsed) {
+              existingSeq = parsed.seq;
+              break;
+            }
+          }
+        }
         const activeSeq = allocateNextInvoiceSeq(
           prev.orders,
           prev.invoiceSeq,
@@ -1817,10 +1846,21 @@ export const PosStoreProvider: React.FC<{
           return { next: prev, result: null };
         }
 
-        const existingSeq =
-          getLocalDateStamp(new Date(existing.createdAt)) === getLocalDateStamp(now)
+        const todayStamp = getLocalDateStamp(now);
+        const existingKots = prev.kots.filter((k) => k.orderId === existing.id);
+        let existingSeq: number | null =
+          getLocalDateStamp(new Date(existing.createdAt)) === todayStamp
             ? parseDailyOrderSeq(existing.orderNumber)
             : null;
+        if (existingSeq === null) {
+          for (const k of existingKots) {
+            const parsed = parseDailyKotSeq(k.kotNumber, todayStamp, k.station);
+            if (parsed) {
+              existingSeq = parsed.seq;
+              break;
+            }
+          }
+        }
         const activeSeq = allocateNextInvoiceSeq(
           prev.orders,
           prev.invoiceSeq,
@@ -1880,7 +1920,6 @@ export const PosStoreProvider: React.FC<{
           paidAt: now.toISOString(),
         };
 
-        const existingKots = prev.kots.filter((k) => k.orderId === existing.id);
         const kotSeq = {
           food: Math.max(prev.kotSeq.food || 0, activeSeq),
           beverage: Math.max(prev.kotSeq.beverage || 0, activeSeq),
@@ -1949,7 +1988,14 @@ export const PosStoreProvider: React.FC<{
           getLocalDateStamp(new Date(existing.createdAt)) === getLocalDateStamp(now)
             ? parseDailyOrderSeq(existing.orderNumber)
             : null;
-        const activeSeq = existingSeq ?? prev.orderSeq + 1;
+        const activeSeq = allocateNextInvoiceSeq(
+          prev.orders,
+          prev.invoiceSeq,
+          prev.orderSeq,
+          existingSeq,
+          now,
+          existing.id
+        );
         const kotSeq = {
           food: Math.max(prev.kotSeq.food || 0, activeSeq),
           beverage: Math.max(prev.kotSeq.beverage || 0, activeSeq),
@@ -1993,6 +2039,7 @@ export const PosStoreProvider: React.FC<{
           ...prev,
           dateStamp: getLocalDateStamp(now),
           orderSeq: Math.max(prev.orderSeq, activeSeq),
+          invoiceSeq: Math.max(prev.invoiceSeq, activeSeq),
           kotSeq,
           kots: [...prev.kots, ...newKots],
         };

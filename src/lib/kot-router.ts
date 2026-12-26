@@ -60,12 +60,20 @@ export function formatInvoiceNumber(seq: number, date = new Date()): string {
 }
 
 /**
- * Formats a sequential daily KOT number per station: KOT-YYYYMMDD-[F/B/D]-XXXX
+ * Formats a sequential daily KOT number matching the bill/invoice main number:
+ * KOT-YYMMDD-XXXX (or KOT-YYMMDD-XXXX-N when multiple KOTs exist for the same order).
  */
-export function formatKotNumber(station: Station, seq: number, date = new Date()): string {
-  const stamp = getLocalDateStamp(date);
-  const code = station === 'food' ? 'F' : station === 'beverage' ? 'B' : 'D';
-  return `KOT-${stamp}-${code}-${String(seq).padStart(4, '0')}`;
+export function formatKotNumber(
+  seq: number,
+  date = new Date(),
+  subIndex?: number
+): string {
+  const yy = String(date.getFullYear()).slice(-2);
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const dd = String(date.getDate()).padStart(2, '0');
+  const num = String(seq).padStart(4, '0');
+  const base = `KOT-${yy}${mm}${dd}-${num}`;
+  return subIndex && subIndex > 0 ? `${base}-${subIndex}` : base;
 }
 
 export interface DailyCounters {
@@ -102,18 +110,29 @@ export function parseDailyInvoiceSeq(
 }
 
 /**
- * Parses a daily KOT sequence number matching KOT-YYYYMMDD-[F|B|D]-XXXX for the given YYYYMMDD stamp.
+ * Parses a daily KOT sequence number matching either the unified format
+ * (KOT-YYMMDD-XXXX or KOT-YYMMDD-XXXX-N) or legacy format (KOT-YYYYMMDD-[F|B|D]-XXXX).
  */
 export function parseDailyKotSeq(
   kotNumber: string | undefined,
-  dateStamp: string
+  dateStamp: string,
+  fallbackStation: Station = 'food'
 ): { station: Station; seq: number } | null {
   if (!kotNumber || dateStamp.length !== 8) return null;
-  const match = kotNumber.trim().match(new RegExp(`^KOT-${dateStamp}-(F|B|D)-(\\d+)$`, 'i'));
-  if (!match) return null;
-  const code = match[1].toUpperCase();
+  const trimmed = kotNumber.trim();
+  const yyMmDd = dateStamp.slice(2);
+
+  const unifiedMatch = trimmed.match(new RegExp(`^KOT-${yyMmDd}-(\\d+)(?:-\\d+)?$`, 'i'));
+  if (unifiedMatch) {
+    const seq = Number(unifiedMatch[1]);
+    return Number.isFinite(seq) && seq > 0 ? { station: fallbackStation, seq } : null;
+  }
+
+  const legacyMatch = trimmed.match(new RegExp(`^KOT-${dateStamp}-(F|B|D)-(\\d+)$`, 'i'));
+  if (!legacyMatch) return null;
+  const code = legacyMatch[1].toUpperCase();
   const station: Station = code === 'F' ? 'food' : code === 'B' ? 'beverage' : 'dessert';
-  const seq = Number(match[2]);
+  const seq = Number(legacyMatch[2]);
   return Number.isFinite(seq) && seq > 0 ? { station, seq } : null;
 }
 
@@ -123,7 +142,7 @@ export function parseDailyKotSeq(
  */
 export function deriveDailyCountersFromRecords(
   orders: ReadonlyArray<{ orderNumber?: string; invoiceNumber?: string; createdAt?: string }>,
-  kots: ReadonlyArray<{ kotNumber?: string; createdAt?: string }>,
+  kots: ReadonlyArray<{ kotNumber?: string; station?: Station; createdAt?: string }>,
   dateStamp: string
 ): DailyCounters {
   let orderSeq = 0;
@@ -149,9 +168,14 @@ export function deriveDailyCountersFromRecords(
   }
 
   for (const kot of kots) {
-    const parsed = parseDailyKotSeq(kot.kotNumber, dateStamp);
-    if (parsed && parsed.seq > kotSeq[parsed.station]) {
-      kotSeq[parsed.station] = parsed.seq;
+    const parsed = parseDailyKotSeq(kot.kotNumber, dateStamp, kot.station || 'food');
+    if (parsed) {
+      if (parsed.seq > kotSeq[parsed.station]) {
+        kotSeq[parsed.station] = parsed.seq;
+      }
+      if (parsed.seq > orderSeq) {
+        orderSeq = parsed.seq;
+      }
     }
   }
 
@@ -228,7 +252,8 @@ export function allocateNextInvoiceSeq(
 export function decomposeOrderIntoStationKots(
   input: OrderDecompositionInput,
   allocateStationSeq: (station: Station) => number,
-  now = new Date()
+  now = new Date(),
+  existingKotCount = 0
 ): LocalKotTicket[] {
   const grouped: Record<Station, LineItemInput[]> = {
     food: [],
@@ -241,18 +266,19 @@ export function decomposeOrderIntoStationKots(
     grouped[st].push(item);
   }
 
+  const activeStations = STATION_ORDER.filter((st) => grouped[st].length > 0);
+  const needsSubIndex = existingKotCount > 0 || activeStations.length > 1;
   const createdAt = input.createdAt || now.toISOString();
   const tickets: LocalKotTicket[] = [];
 
-  for (const station of STATION_ORDER) {
+  activeStations.forEach((station, idx) => {
     const stationItems = grouped[station];
-    if (stationItems.length === 0) continue;
-
     const seq = allocateStationSeq(station);
-    const kotNumber = formatKotNumber(station, seq, now);
+    const subIndex = needsSubIndex ? existingKotCount + idx + 1 : undefined;
+    const kotNumber = formatKotNumber(seq, now, subIndex);
 
     tickets.push({
-      id: `kot_${station}_${now.getTime()}_${seq}`,
+      id: `kot_${station}_${now.getTime()}_${seq}${subIndex ? `_${subIndex}` : ''}`,
       orderId: input.orderId,
       orderNumber: input.orderNumber,
       invoiceNumber: input.invoiceNumber,
@@ -265,7 +291,7 @@ export function decomposeOrderIntoStationKots(
       createdAt,
       reprintCount: 0,
     });
-  }
+  });
 
   return tickets;
 }

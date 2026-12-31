@@ -1,4 +1,4 @@
-const DEFAULT_QUBILL_WEBSITE_URL = 'https://billing-platform-gamma.vercel.app';
+const DEFAULT_QUBILL_WEBSITE_URL = 'https://fixystays.com/qubill';
 
 const rawWebsiteUrl = (import.meta.env.VITE_QUBILL_WEBSITE_URL as string | undefined)?.trim();
 

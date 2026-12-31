@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import QRCode from 'qrcode';
 import {
   Check,
@@ -18,6 +19,11 @@ interface AdminTableManagerProps {
   onNotify: (msg: string) => void;
 }
 
+const PUBLIC_WEB_ORIGIN = (
+  (import.meta.env.VITE_QUBILLING_PUBLIC_URL as string | undefined)?.trim() ||
+  'https://qubilling-pos.fixstay.workers.dev'
+).replace(/\/+$/, '');
+
 function getTableOrderUrl(
   params: { outletId?: string | null; ownerId: string },
   tableNumber: number
@@ -26,8 +32,18 @@ function getTableOrderUrl(
     ? `outlet=${encodeURIComponent(params.outletId)}`
     : `r=${encodeURIComponent(params.ownerId)}`;
   const path = `/guest?${tenantQuery}&table=${tableNumber}`;
-  if (typeof window === 'undefined') return path;
-  return `${window.location.origin}${path}`;
+  if (typeof window === 'undefined') return `${PUBLIC_WEB_ORIGIN}${path}`;
+
+  const { origin, hostname, protocol } = window.location;
+  const isLocalOrNative =
+    Capacitor.isNativePlatform() ||
+    protocol === 'capacitor:' ||
+    protocol === 'file:' ||
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1' ||
+    hostname === '0.0.0.0';
+
+  return `${isLocalOrNative ? PUBLIC_WEB_ORIGIN : origin}${path}`;
 }
 
 /**

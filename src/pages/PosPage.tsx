@@ -1024,9 +1024,9 @@ export const PosPage: React.FC = () => {
   // Billing Panel JSX reused for desktop sidebar & mobile slide-up sheet
   // (Dine-In/Takeaway and Table selection now live at the top of the main menu!)
   const renderBillingPanel = () => (
-    <div className="flex h-full flex-col bg-white">
+    <div className="flex h-full min-h-0 flex-col bg-white">
       {/* Bill Summary Header */}
-      <div className="border-b border-stone-200 px-4 py-3.5">
+      <div className="shrink-0 border-b border-stone-200 px-4 py-3.5">
         <div className="flex items-center justify-between gap-2">
           <div>
             <div className="flex items-center gap-2">
@@ -1113,10 +1113,12 @@ export const PosPage: React.FC = () => {
         )}
       </div>
 
-      {/* Cart Items */}
-      <div className="thin-scroll flex-1 overflow-y-auto px-4 py-3">
-        {cart.length === 0 ? (
-          <div className="flex h-full min-h-[160px] flex-col items-center justify-center text-center">
+      {/* Scrollable Cart Items + Customer/Discount/Totals/Payment */}
+      <div className="thin-scroll min-h-0 flex-1 overflow-y-auto">
+        {/* Cart Items */}
+        <div className="px-4 py-3">
+          {cart.length === 0 ? (
+            <div className="flex min-h-[160px] flex-col items-center justify-center text-center">
             <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-stone-100 text-stone-400">
               <ShoppingBag className="h-6 w-6" />
             </div>
@@ -1210,10 +1212,10 @@ export const PosPage: React.FC = () => {
             />
           </div>
         )}
-      </div>
+        </div>
 
-      {/* Customer + Discount + Totals + Payment + Save Bill / Complete Order Footer */}
-      <div className="border-t border-stone-200 bg-stone-50/70 p-4">
+        {/* Customer + Discount + Totals + Payment */}
+        <div className="border-t border-stone-200 bg-stone-50/70 p-4">
         {/* Optional Customer Name & Phone */}
         <div className="mb-3 rounded-xl border border-stone-200 bg-white p-2.5">
           <div className="mb-1.5 flex items-center justify-between">
@@ -1530,8 +1532,11 @@ export const PosPage: React.FC = () => {
             onChangeAmount1={setSplitAmount1Rupees}
           />
         )}
+        </div>
+      </div>
 
-        {/* Dual Primary CTAs: Save Bill (KOT) + Complete Order (Direct Bill, No KOT) */}
+      {/* Pinned Primary CTAs: Save Bill (KOT) + Complete Order (Direct Bill, No KOT) */}
+      <div className="shrink-0 border-t border-stone-200 bg-white p-3.5">
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"

@@ -33,6 +33,7 @@ import {
   pushFullStateToSupabase,
   subscribeToSupabaseChanges,
   syncSettingsToSupabase,
+  upsertFullStateToSupabase,
   type SyncOperation,
   type TenantScope,
 } from '../lib/supabaseSync';
@@ -713,18 +714,42 @@ export const PosStoreProvider: React.FC<{
 
         const remoteMissingMenuAndOrders =
           remote !== null && remote.menu.length === 0 && remote.orders.length === 0;
+        const remoteMissingLocalOrders =
+          remote !== null && remote.orders.length === 0 && localState.orders.length > 1;
 
-        if (!isDemoEngine && localHasData && (remote === null || isCompletelyEmpty || (remoteMissingMenuAndOrders && localHasMenuOrOrders))) {
+        if (
+          !isDemoEngine &&
+          localHasData &&
+          (remote === null ||
+            isCompletelyEmpty ||
+            (remoteMissingMenuAndOrders && localHasMenuOrOrders))
+        ) {
           // Never wipe non-empty local menu/orders with an empty or uninitialized remote workspace.
           // Preserve local data and push it to Supabase so backend and device stay in sync.
           inFlightWritesRef.current += 1;
           try {
-            await pushFullStateToSupabase(scope, localState);
+            await upsertFullStateToSupabase(scope, localState);
           } finally {
             inFlightWritesRef.current = Math.max(0, inFlightWritesRef.current - 1);
           }
           saveState(workspaceKey, localState);
           if (!cancelled) setState(localState);
+        } else if (!isDemoEngine && remote && remoteMissingLocalOrders) {
+          // Remote has menu/settings but 0 orders while this device has multiple local orders:
+          // preserve & upsert local orders instead of overwriting local history with empty remote orders.
+          const mergedWithLocalOrders: PersistedDemoState = {
+            ...remote,
+            orders: localState.orders,
+            kots: remote.kots.length > 0 ? remote.kots : localState.kots,
+          };
+          inFlightWritesRef.current += 1;
+          try {
+            await upsertFullStateToSupabase(scope, mergedWithLocalOrders);
+          } finally {
+            inFlightWritesRef.current = Math.max(0, inFlightWritesRef.current - 1);
+          }
+          saveState(workspaceKey, mergedWithLocalOrders);
+          if (!cancelled) setState(mergedWithLocalOrders);
         } else if (remote && !(isDemoEngine && isCompletelyEmpty)) {
           const mergedRemote = applyCachedDailyCounters(workspaceKey, remote);
           const countersAdvancedBeyondRemote =
@@ -2180,6 +2205,7 @@ export const PosStoreProvider: React.FC<{
   );
 
   const resetDemoData = useCallback(async () => {
+    if (!isDemoEngine) return;
     setDemoResetting(true);
     try {
       const seeded = createDemoSeedState(defaultProfile, workspaceKey);
@@ -2229,7 +2255,7 @@ export const PosStoreProvider: React.FC<{
     } finally {
       setDemoResetting(false);
     }
-  }, [defaultProfile, workspaceKey, scope]);
+  }, [isDemoEngine, defaultProfile, workspaceKey, scope]);
 
   return (
     <PosStoreContext.Provider

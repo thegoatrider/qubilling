@@ -1,7 +1,7 @@
 const rawApiBaseUrl =
   (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim() ||
   (import.meta.env.VITE_QUBILL_WEBSITE_URL as string | undefined)?.trim() ||
-  'https://billing-platform-gamma.vercel.app';
+  'https://fixystays.com/qubill';
 
 export const API_BASE_URL = rawApiBaseUrl.replace(/\/+$/, '');
 export const WHATSAPP_RENEW_URL = 'https://wa.me/918458976511';

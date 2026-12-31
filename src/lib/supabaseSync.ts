@@ -903,26 +903,14 @@ export async function fetchFullStateFromSupabase(
 }
 
 /**
- * Replaces the active outlet's dataset in Supabase.
+ * Non-destructively upserts the active outlet's dataset into Supabase without
+ * deleting existing remote orders, KOTs, menu items, or inventory rows.
  */
-export async function pushFullStateToSupabase(
+export async function upsertFullStateToSupabase(
   scope: TenantScope,
   state: PersistedDemoState
 ): Promise<void> {
   if (!supabase || !scope.ownerId) return;
-  const { column, value } = getScopeFilterColumn(scope);
-
-  const delKots = await supabase.from('kots').delete().eq(column, value);
-  if (delKots.error) throw new Error(delKots.error.message);
-
-  const delOrders = await supabase.from('orders').delete().eq(column, value);
-  if (delOrders.error) throw new Error(delOrders.error.message);
-
-  const delMenu = await supabase.from('menu_items').delete().eq(column, value);
-  if (delMenu.error) throw new Error(delMenu.error.message);
-
-  const delInv = await supabase.from('inventory_items').delete().eq(column, value);
-  if (delInv.error) throw new Error(delInv.error.message);
 
   await upsertSettingsRow(scope, state);
 
@@ -950,6 +938,31 @@ export async function pushFullStateToSupabase(
       if (kotsRes.error) throw new Error(kotsRes.error.message);
     }
   }
+}
+
+/**
+ * Replaces the active outlet's dataset in Supabase (for demo resets).
+ */
+export async function pushFullStateToSupabase(
+  scope: TenantScope,
+  state: PersistedDemoState
+): Promise<void> {
+  if (!supabase || !scope.ownerId) return;
+  const { column, value } = getScopeFilterColumn(scope);
+
+  const delKots = await supabase.from('kots').delete().eq(column, value);
+  if (delKots.error) throw new Error(delKots.error.message);
+
+  const delOrders = await supabase.from('orders').delete().eq(column, value);
+  if (delOrders.error) throw new Error(delOrders.error.message);
+
+  const delMenu = await supabase.from('menu_items').delete().eq(column, value);
+  if (delMenu.error) throw new Error(delMenu.error.message);
+
+  const delInv = await supabase.from('inventory_items').delete().eq(column, value);
+  if (delInv.error) throw new Error(delInv.error.message);
+
+  await upsertFullStateToSupabase(scope, state);
 }
 
 async function upsertSettingsRow(
